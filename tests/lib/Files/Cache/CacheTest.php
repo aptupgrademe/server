@@ -8,6 +8,14 @@
 
 namespace Test\Files\Cache;
 
+use Doctrine\DBAL\Driver\Exception as DriverException;
+use Doctrine\DBAL\Driver\PDO\Exception as PDOException;
+use Doctrine\DBAL\Exception\DeadlockException;
+use Doctrine\DBAL\Exception\SyntaxErrorException;
+use OC\DB\Connection;
+use OC\DB\ConnectionAdapter;
+use OC\DB\Exceptions\DbalException;
+use OC\DB\QueryBuilder\ExtendedQueryBuilder;
 use OC\Files\Cache\Cache;
 use OC\Files\Cache\CacheDependencies;
 use OC\Files\Cache\CacheEntry;
@@ -728,6 +736,170 @@ class CacheTest extends \Test\TestCase {
 
 		$this->assertTrue($this->cache->inCache('targetsub'));
 		$this->assertEquals($this->cache->getId(''), $this->cache->get('targetsub')->getParentId());
+	}
+
+	/**
+	 * Cache that uses the real database, but whose update of the moved entry itself
+	 * throws the given exceptions before it is executed, and whose commit fails
+	 * with $commitFailure if given
+	 *
+	 * @param list<\Exception> $failures
+	 */
+	private function cacheWithInjectedFailures(IStorage $storage, array &$failures, int &$entryUpdates, int $expectedRollBacks = 1, ?\Exception $commitFailure = null): Cache {
+		$inner = Server::get(Connection::class);
+		$connection = $this->getMockBuilder(ConnectionAdapter::class)
+			->setConstructorArgs([$inner])
+			->onlyMethods(['getQueryBuilder', 'commit', 'rollBack'])
+			->getMock();
+		$connection->expects($this->exactly($expectedRollBacks))
+			->method('rollBack')
+			->willReturnCallback(fn () => $inner->rollBack());
+		$connection->method('commit')
+			->willReturnCallback(function () use ($inner, $commitFailure): void {
+				if ($commitFailure === null) {
+					$inner->commit();
+					return;
+				}
+				// like a failed commit, end the transaction or savepoint before throwing
+				$inner->rollBack();
+				throw $commitFailure;
+			});
+		$connection->method('getQueryBuilder')
+			->willReturnCallback(function () use (&$failures, &$entryUpdates) {
+				return new class(Server::get(IDBConnection::class)->getQueryBuilder(), $failures, $entryUpdates) extends ExtendedQueryBuilder {
+					public function __construct(
+						IQueryBuilder $builder,
+						private array &$failures,
+						private int &$entryUpdates,
+					) {
+						parent::__construct($builder);
+					}
+
+					#[\Override]
+					public function executeStatement(?IDBConnection $connection = null): int {
+						if (str_starts_with($this->getSQL(), 'UPDATE') && preg_match('/\bname\b/', $this->getSQL())) {
+							$this->entryUpdates++;
+							$failure = array_shift($this->failures);
+							if ($failure !== null) {
+								throw $failure;
+							}
+						}
+						return parent::executeStatement($connection);
+					}
+				};
+			});
+
+		$dependencies = new CacheDependencies(
+			Server::get(IMimeTypeLoader::class),
+			$connection,
+			Server::get(IEventDispatcher::class),
+			Server::get(QuerySearchHelper::class),
+			Server::get(SystemConfig::class),
+			Server::get(LoggerInterface::class),
+			Server::get(IFilesMetadataManager::class),
+			Server::get(DisplayNameCache::class),
+		);
+
+		return new Cache($storage, $dependencies);
+	}
+
+	public function testMoveFromCacheRetriesEntryUpdateOnRetryableException(): void {
+		$failures = [DbalException::wrap(new DeadlockException($this->createMock(DriverException::class), null))];
+		$entryUpdates = 0;
+		$storage = new Temporary([]);
+		$sourceCache = new Cache($storage);
+		$sourceCache->insert('', ['size' => 0, 'mtime' => 0, 'mimetype' => ICacheEntry::DIRECTORY_MIMETYPE]);
+		$cache = $this->cacheWithInjectedFailures($storage, $failures, $entryUpdates);
+
+		$folderData = ['size' => 100, 'mtime' => 50, 'mimetype' => ICacheEntry::DIRECTORY_MIMETYPE];
+		$folderId = $sourceCache->put('folder', $folderData);
+		$childId = $sourceCache->put('folder/sub', ['size' => 100, 'mtime' => 50, 'mimetype' => 'foo/bar']);
+
+		$cache->moveFromCache($sourceCache, 'folder', 'targetfolder');
+
+		$this->assertSame(2, $entryUpdates);
+		$this->assertFalse(Server::get(IDBConnection::class)->inTransaction());
+		$this->assertFalse($sourceCache->inCache('folder'));
+		$this->assertFalse($sourceCache->inCache('folder/sub'));
+		$this->assertSame($folderId, $sourceCache->getId('targetfolder'));
+		$this->assertSame($childId, $sourceCache->getId('targetfolder/sub'));
+
+		$sourceCache->clear();
+	}
+
+	public function testMoveFromCacheRollsBackOnNonRetryableException(): void {
+		$exception = DbalException::wrap(new SyntaxErrorException($this->createMock(DriverException::class), null));
+		$failures = [$exception];
+		$entryUpdates = 0;
+		$storage = new Temporary([]);
+		$sourceCache = new Cache($storage);
+		$sourceCache->insert('', ['size' => 0, 'mtime' => 0, 'mimetype' => ICacheEntry::DIRECTORY_MIMETYPE]);
+		$cache = $this->cacheWithInjectedFailures($storage, $failures, $entryUpdates);
+
+		$folderData = ['size' => 100, 'mtime' => 50, 'mimetype' => ICacheEntry::DIRECTORY_MIMETYPE];
+		$folderId = $sourceCache->put('folder', $folderData);
+		$childId = $sourceCache->put('folder/sub', ['size' => 100, 'mtime' => 50, 'mimetype' => 'foo/bar']);
+
+		try {
+			$cache->moveFromCache($sourceCache, 'folder', 'targetfolder');
+			$this->fail('Expected the exception of the entry update to be thrown');
+		} catch (DbalException $e) {
+			$this->assertSame($exception, $e);
+		}
+
+		$this->assertSame(1, $entryUpdates);
+		$this->assertFalse(Server::get(IDBConnection::class)->inTransaction());
+		$this->assertSame($folderId, $sourceCache->getId('folder'));
+		$this->assertSame($childId, $sourceCache->getId('folder/sub'));
+		$this->assertFalse($sourceCache->inCache('targetfolder'));
+		$this->assertFalse($sourceCache->inCache('targetfolder/sub'));
+
+		$sourceCache->clear();
+	}
+
+	public static function dataNestedTransaction(): array {
+		return [
+			'top level' => [false],
+			'nested' => [true],
+		];
+	}
+
+	#[\PHPUnit\Framework\Attributes\DataProvider('dataNestedTransaction')]
+	public function testMoveFromCacheDoesNotRollBackAfterFailedCommit(bool $nested): void {
+		$exception = PDOException::new(new \PDOException('commit failed'));
+		$failures = [];
+		$entryUpdates = 0;
+		$storage = new Temporary([]);
+		$sourceCache = new Cache($storage);
+		$sourceCache->insert('', ['size' => 0, 'mtime' => 0, 'mimetype' => ICacheEntry::DIRECTORY_MIMETYPE]);
+		$cache = $this->cacheWithInjectedFailures($storage, $failures, $entryUpdates, 0, $exception);
+
+		$folderData = ['size' => 100, 'mtime' => 50, 'mimetype' => ICacheEntry::DIRECTORY_MIMETYPE];
+		$folderId = $sourceCache->put('folder', $folderData);
+		$childId = $sourceCache->put('folder/sub', ['size' => 100, 'mtime' => 50, 'mimetype' => 'foo/bar']);
+
+		$connection = Server::get(IDBConnection::class);
+		if ($nested) {
+			$connection->beginTransaction();
+		}
+
+		try {
+			$cache->moveFromCache($sourceCache, 'folder', 'targetfolder');
+			$this->fail('Expected the exception of the commit to be thrown');
+		} catch (PDOException $e) {
+			$this->assertSame($exception, $e);
+		}
+
+		$this->assertSame(1, $entryUpdates);
+		$this->assertSame($nested, $connection->inTransaction());
+		if ($nested) {
+			$connection->rollBack();
+		}
+		$this->assertSame($folderId, $sourceCache->getId('folder'));
+		$this->assertSame($childId, $sourceCache->getId('folder/sub'));
+		$this->assertFalse($sourceCache->inCache('targetfolder'));
+
+		$sourceCache->clear();
 	}
 
 	public function testCopyFromCachePreservesEncryptedVersion(): void {

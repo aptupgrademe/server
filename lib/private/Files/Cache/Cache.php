@@ -798,6 +798,8 @@ class Cache implements ICache {
 				throw new \Exception('Invalid target storage id: ' . $targetStorageId);
 			}
 
+			$childQuery = null;
+			$childChunks = [];
 			if ($sourceData['mimetype'] === 'httpd/unix-directory') {
 				//update all child entries
 				$sourceLength = mb_strlen($sourcePath);
@@ -806,60 +808,27 @@ class Cache implements ICache {
 
 				$childChunks = array_chunk($childIds, IQueryBuilder::MAX_IN_PARAMETERS);
 
-				$query = $this->getQueryBuilder();
+				$childQuery = $this->getQueryBuilder();
 
-				$fun = $query->func();
+				$fun = $childQuery->func();
 				$newPathFunction = $fun->concat(
-					$query->createNamedParameter($targetPath),
-					$fun->substring('path', $query->createNamedParameter($sourceLength + 1, IQueryBuilder::PARAM_INT))// +1 for the leading slash
+					$childQuery->createNamedParameter($targetPath),
+					$fun->substring('path', $childQuery->createNamedParameter($sourceLength + 1, IQueryBuilder::PARAM_INT))// +1 for the leading slash
 				);
-				$query->update('filecache')
+				$childQuery->update('filecache')
 					->set('path_hash', $fun->md5($newPathFunction))
 					->set('path', $newPathFunction)
 					->whereStorageId($sourceStorageId)
-					->andWhere($query->expr()->in('fileid', $query->createParameter('files')));
+					->andWhere($childQuery->expr()->in('fileid', $childQuery->createParameter('files')));
 
 				if ($sourceStorageId !== $targetStorageId) {
-					$query->set('storage', $query->createNamedParameter($targetStorageId), IQueryBuilder::PARAM_INT);
+					$childQuery->set('storage', $childQuery->createNamedParameter($targetStorageId), IQueryBuilder::PARAM_INT);
 				}
 
 				// when moving from an encrypted storage to a non-encrypted storage remove the `encrypted` mark
 				if ($sourceCache->hasEncryptionWrapper() && !$this->hasEncryptionWrapper()) {
-					$query->set('encrypted', $query->createNamedParameter(0, IQueryBuilder::PARAM_INT));
+					$childQuery->set('encrypted', $childQuery->createNamedParameter(0, IQueryBuilder::PARAM_INT));
 				}
-
-				// Retry transaction in case of RetryableException like deadlocks.
-				// Retry up to 4 times because we should receive up to 4 concurrent requests from the frontend
-				$retryLimit = 4;
-				for ($i = 1; $i <= $retryLimit; $i++) {
-					try {
-						$this->connection->beginTransaction();
-						foreach ($childChunks as $chunk) {
-							$query->setParameter('files', $chunk, IQueryBuilder::PARAM_INT_ARRAY);
-							$query->executeStatement();
-						}
-						break;
-					} catch (DatabaseException $e) {
-						$this->connection->rollBack();
-						throw $e;
-					} catch (DbalException $e) {
-						$this->connection->rollBack();
-
-						if (!$e->isRetryable()) {
-							throw $e;
-						}
-
-						// Simply throw if we already retried 4 times.
-						if ($i === $retryLimit) {
-							throw $e;
-						}
-
-						// Sleep a bit to give some time to the other transaction to finish.
-						usleep(100 * 1000 * $i);
-					}
-				}
-			} else {
-				$this->connection->beginTransaction();
 			}
 
 			$query = $this->getQueryBuilder();
@@ -880,9 +849,42 @@ class Cache implements ICache {
 				$query->set('encrypted', $query->createNamedParameter(0, IQueryBuilder::PARAM_INT));
 			}
 
-			$query->executeStatement();
+			// Retry transaction in case of RetryableException like deadlocks.
+			// Retry up to 4 times because we should receive up to 4 concurrent requests from the frontend
+			$retryLimit = 4;
+			for ($i = 1; $i <= $retryLimit; $i++) {
+				$committing = false;
+				try {
+					$this->connection->beginTransaction();
+					if ($childQuery !== null) {
+						foreach ($childChunks as $chunk) {
+							$childQuery->setParameter('files', $chunk, IQueryBuilder::PARAM_INT_ARRAY);
+							$childQuery->executeStatement();
+						}
+					}
+					$query->executeStatement();
+					$committing = true;
+					$this->connection->commit();
+					break;
+				} catch (\Throwable $e) {
+					// a failed commit already ended the transaction
+					if (!$committing) {
+						$this->connection->rollBack();
+					}
 
-			$this->connection->commit();
+					if (!($e instanceof DbalException) || !$e->isRetryable()) {
+						throw $e;
+					}
+
+					// Simply throw if we already retried 4 times.
+					if ($i === $retryLimit) {
+						throw $e;
+					}
+
+					// Sleep a bit to give some time to the other transaction to finish.
+					usleep(100 * 1000 * $i);
+				}
+			}
 
 			if ($sourceCache->getNumericStorageId() !== $this->getNumericStorageId()) {
 				Server::get(IUserMountCache::class)->clear();
