@@ -142,16 +142,15 @@ class Manager extends PublicEmitter implements IUserManager {
 			return $this->cachedUsers[$uid];
 		}
 
-		$cachedBackend = $this->cache->get(sha1($uid));
-		if (in_array((string)$cachedBackend, $excludeBackends, true)) {
-			$cachedBackend = null;
-		}
+		// Lookups that skip backends may resolve to another backend than a full lookup, so they must not populate the caches
+		$useCache = $excludeBackends === [];
 
+		$cachedBackend = $this->cache->get(sha1($uid));
 		if ($cachedBackend !== null && isset($this->backends[$cachedBackend])) {
 			// Cache has the info of the user backend already, so ask that one directly
 			$backend = $this->backends[$cachedBackend];
-			if ($backend->userExists($uid)) {
-				return $this->getUserObject($uid, $backend);
+			if (!$this->isBackendExcluded($backend, $excludeBackends) && $backend->userExists($uid)) {
+				return $this->getUserObject($uid, $backend, $useCache);
 			}
 		}
 
@@ -161,17 +160,32 @@ class Manager extends PublicEmitter implements IUserManager {
 				continue;
 			}
 
-			if (in_array($i, $excludeBackends, true)) {
+			if ($this->isBackendExcluded($backend, $excludeBackends)) {
 				continue;
 			}
 
 			if ($backend->userExists($uid)) {
-				// Hash $uid to ensure that only valid characters are used for the cache key
-				$this->cache->set(sha1($uid), $i, 300);
-				return $this->getUserObject($uid, $backend);
+				if ($useCache) {
+					// Hash $uid to ensure that only valid characters are used for the cache key
+					$this->cache->set(sha1($uid), $i, 300);
+				}
+				return $this->getUserObject($uid, $backend, $useCache);
 			}
 		}
 		return null;
+	}
+
+	/**
+	 * @param list<string> $excludeBackends
+	 */
+	private function isBackendExcluded(UserInterface $backend, array $excludeBackends): bool {
+		if ($excludeBackends === []) {
+			return false;
+		}
+		$name = $backend instanceof IUserBackend
+			? $backend->getBackendName()
+			: get_class($backend);
+		return in_array($name, $excludeBackends, true);
 	}
 
 	#[\Override]

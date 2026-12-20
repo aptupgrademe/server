@@ -9,6 +9,7 @@
 namespace Test\User;
 
 use OC\AllConfig;
+use OC\Memcache\ArrayCache;
 use OC\USER\BACKEND;
 use OC\User\Database;
 use OC\User\Manager;
@@ -120,6 +121,101 @@ class ManagerTest extends TestCase {
 		$this->manager->registerBackend($backend2);
 
 		$this->assertTrue($this->manager->userExists('foo'));
+	}
+
+	public function testUserExistsExcludedBackend(): void {
+		$backend1 = $this->createMock(\Test\Util\User\Dummy::class);
+		$backend1->method('getBackendName')
+			->willReturn('excluded');
+		$backend1->expects($this->never())
+			->method('userExists');
+
+		$backend2 = $this->createMock(\Test\Util\User\Dummy::class);
+		$backend2->method('getBackendName')
+			->willReturn('other');
+		$backend2->expects($this->once())
+			->method('userExists')
+			->with($this->equalTo('foo'))
+			->willReturn(false);
+
+		$this->manager->registerBackend($backend1);
+		$this->manager->registerBackend($backend2);
+
+		$this->assertFalse($this->manager->userExists('foo', ['excluded']));
+	}
+
+	public function testUserExistsExcludedBackendOtherBackendExists(): void {
+		$backend1 = $this->createMock(\Test\Util\User\Dummy::class);
+		$backend1->method('getBackendName')
+			->willReturn('excluded');
+		$backend1->expects($this->never())
+			->method('userExists');
+
+		$backend2 = $this->createMock(\Test\Util\User\Dummy::class);
+		$backend2->method('getBackendName')
+			->willReturn('other');
+		$backend2->expects($this->once())
+			->method('userExists')
+			->with($this->equalTo('foo'))
+			->willReturn(true);
+
+		$this->manager->registerBackend($backend1);
+		$this->manager->registerBackend($backend2);
+
+		$this->assertTrue($this->manager->userExists('foo', ['excluded']));
+	}
+
+	public function testUserExistsExcludedBackendIsCachedBackend(): void {
+		$backendMap = new ArrayCache('user_backend_map');
+		$backendMap->set(sha1('foo'), 0);
+		$cacheFactory = $this->createMock(ICacheFactory::class);
+		$cacheFactory->method('createDistributed')
+			->willReturnCallback(fn (string $prefix) => $prefix === 'user_backend_map' ? $backendMap : new ArrayCache($prefix));
+		$manager = $this->createInstanceWithMocks(Manager::class, [ICacheFactory::class => $cacheFactory]);
+
+		$backend1 = $this->createMock(\Test\Util\User\Dummy::class);
+		$backend1->method('getBackendName')
+			->willReturn('excluded');
+		$backend1->expects($this->never())
+			->method('userExists');
+
+		$backend2 = $this->createMock(\Test\Util\User\Dummy::class);
+		$backend2->method('getBackendName')
+			->willReturn('other');
+		$backend2->expects($this->once())
+			->method('userExists')
+			->with($this->equalTo('foo'))
+			->willReturn(true);
+
+		$manager->registerBackend($backend1);
+		$manager->registerBackend($backend2);
+
+		$this->assertTrue($manager->userExists('foo', ['excluded']));
+		$this->assertSame(0, $backendMap->get(sha1('foo')));
+	}
+
+	public function testUserExistsExcludedBackendDoesNotAffectLaterLookups(): void {
+		$backend1 = $this->createMock(\Test\Util\User\Dummy::class);
+		$backend1->method('getBackendName')
+			->willReturn('excluded');
+		$backend1->expects($this->once())
+			->method('userExists')
+			->with($this->equalTo('foo'))
+			->willReturn(true);
+
+		$backend2 = $this->createMock(\Test\Util\User\Dummy::class);
+		$backend2->method('getBackendName')
+			->willReturn('other');
+		$backend2->expects($this->once())
+			->method('userExists')
+			->with($this->equalTo('foo'))
+			->willReturn(true);
+
+		$this->manager->registerBackend($backend1);
+		$this->manager->registerBackend($backend2);
+
+		$this->assertTrue($this->manager->userExists('foo', ['excluded']));
+		$this->assertSame($backend1, $this->manager->get('foo')->getBackend());
 	}
 
 	public function testCheckPassword(): void {
