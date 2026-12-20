@@ -70,71 +70,73 @@ class SharesUpdatedListener implements IEventListener {
 		// don't trigger the on-setup checks if this handler triggers an fs setup
 		$oldState = $this->homeSetupListener->setDisabled(true);
 
-		if ($event instanceof UserShareAccessUpdatedEvent) {
-			foreach ($event->getUsers() as $user) {
-				$this->updateOrMarkUser($user);
-			}
-		}
-		if ($event instanceof BeforeGroupDeletedEvent) {
-			// ensure the group users are loaded before the group is deleted
-			// `IGroup::getUsers` does internal caching, so we don't need to store this separately
-			$event->getGroup()->getUsers();
-		}
-		if ($event instanceof GroupDeletedEvent) {
-			// so we can iterate them after the group is deleted
-			foreach ($event->getGroup()->getUsers() as $user) {
-				$this->updateOrMarkUser($user);
-			}
-		}
-		if ($event instanceof UserAddedEvent || $event instanceof UserRemovedEvent) {
-			$this->updateOrMarkUser($event->getUser());
-		}
-		if ($event instanceof UserDeletedEvent) {
-			$this->deleteUser($event);
-		}
-
-		if ($event instanceof ShareCreatedEvent || $event instanceof ShareTransferredEvent) {
-			$share = $event->getShare();
-			$shareTarget = $share->getTarget();
-			foreach ($this->shareManager->getUsersForShare($share) as $user) {
-				if ($share->getShareOwner() === $user->getUID() || $share->getSharedBy() === $user->getUID()) {
-					continue;
+		try {
+			if ($event instanceof UserShareAccessUpdatedEvent) {
+				foreach ($event->getUsers() as $user) {
+					$this->updateOrMarkUser($user);
 				}
+			}
+			if ($event instanceof BeforeGroupDeletedEvent) {
+				// ensure the group users are loaded before the group is deleted
+				// `IGroup::getUsers` does internal caching, so we don't need to store this separately
+				$event->getGroup()->getUsers();
+			}
+			if ($event instanceof GroupDeletedEvent) {
+				// so we can iterate them after the group is deleted
+				foreach ($event->getGroup()->getUsers() as $user) {
+					$this->updateOrMarkUser($user);
+				}
+			}
+			if ($event instanceof UserAddedEvent || $event instanceof UserRemovedEvent) {
+				$this->updateOrMarkUser($event->getUser());
+			}
+			if ($event instanceof UserDeletedEvent) {
+				$this->deleteUser($event);
+			}
 
-				if ($share->getSharedBy() !== $user->getUID()) {
+			if ($event instanceof ShareCreatedEvent || $event instanceof ShareTransferredEvent) {
+				$share = $event->getShare();
+				$shareTarget = $share->getTarget();
+				foreach ($this->shareManager->getUsersForShare($share) as $user) {
+					if ($share->getShareOwner() === $user->getUID() || $share->getSharedBy() === $user->getUID()) {
+						continue;
+					}
+
+					if ($share->getSharedBy() !== $user->getUID()) {
+						$this->markOrRun($user, function () use ($user, $share): void {
+							$this->shareUpdater->updateForAddedShare($user, $share);
+						});
+						// Share target validation might have changed the target, restore it for the next user
+						$share->setTarget($shareTarget);
+					}
+				}
+			}
+			if ($event instanceof ShareMovedEvent) {
+				$share = $event->getShare();
+				$user = $event->getUser();
+
+				// don't trigger if the share is moved as part of the conflict resolution
+				if (!$this->shareUpdater->isInUpdate($user)) {
 					$this->markOrRun($user, function () use ($user, $share): void {
-						$this->shareUpdater->updateForAddedShare($user, $share);
+						$this->shareUpdater->updateForMovedShare($user, $share);
 					});
-					// Share target validation might have changed the target, restore it for the next user
-					$share->setTarget($shareTarget);
 				}
 			}
-		}
-		if ($event instanceof ShareMovedEvent) {
-			$share = $event->getShare();
-			$user = $event->getUser();
+			if ($event instanceof BeforeShareDeletedEvent) {
+				$share = $event->getShare();
+				foreach ($this->shareManager->getUsersForShare($share) as $user) {
+					if ($share->getShareOwner() === $user->getUID() || $share->getSharedBy() === $user->getUID()) {
+						continue;
+					}
 
-			// don't trigger if the share is moved as part of the conflict resolution
-			if (!$this->shareUpdater->isInUpdate($user)) {
-				$this->markOrRun($user, function () use ($user, $share): void {
-					$this->shareUpdater->updateForMovedShare($user, $share);
-				});
-			}
-		}
-		if ($event instanceof BeforeShareDeletedEvent) {
-			$share = $event->getShare();
-			foreach ($this->shareManager->getUsersForShare($share) as $user) {
-				if ($share->getShareOwner() === $user->getUID() || $share->getSharedBy() === $user->getUID()) {
-					continue;
+					$this->markOrRun($user, function () use ($user, $share): void {
+						$this->shareUpdater->updateForDeletedShare($user, $share);
+					});
 				}
-
-				$this->markOrRun($user, function () use ($user, $share): void {
-					$this->shareUpdater->updateForDeletedShare($user, $share);
-				});
 			}
+		} finally {
+			$this->homeSetupListener->setDisabled($oldState);
 		}
-
-		$this->homeSetupListener->setDisabled($oldState);
 	}
 
 	private function markOrRun(IUser $user, callable $callback): void {

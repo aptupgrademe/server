@@ -14,6 +14,8 @@ use OCA\Files_Sharing\Listener\SharesUpdatedListener;
 use OCA\Files_Sharing\Listener\UserHomeSetupListener;
 use OCA\Files_Sharing\ShareRecipientUpdater;
 use OCP\Config\IUserConfig;
+use OCP\Files\Events\UserHomeSetupEvent;
+use OCP\Files\Mount\IMountPoint;
 use OCP\IAppConfig;
 use OCP\IUser;
 use OCP\Share\Events\BeforeShareDeletedEvent;
@@ -39,6 +41,7 @@ class SharesUpdatedListenerTest extends \Test\TestCase {
 	private IAppConfig $appConfig;
 	private ClockInterface&MockObject $clock;
 	private LoggerInterface&MockObject $logger;
+	private UserHomeSetupListener $homeSetupListener;
 	private $clockFn;
 
 	private int $time = 0;
@@ -62,7 +65,7 @@ class SharesUpdatedListenerTest extends \Test\TestCase {
 				return ($this->clockFn)();
 			});
 		$this->logger = $this->createMock(LoggerInterface::class);
-		$homeSetupListener = new UserHomeSetupListener($this->shareRecipientUpdater, $this->userConfig);
+		$this->homeSetupListener = new UserHomeSetupListener($this->shareRecipientUpdater, $this->userConfig);
 
 		$this->sharesUpdatedListener = new SharesUpdatedListener(
 			$this->manager,
@@ -71,7 +74,7 @@ class SharesUpdatedListenerTest extends \Test\TestCase {
 			$this->clock,
 			$this->logger,
 			$this->appConfig,
-			$homeSetupListener,
+			$this->homeSetupListener,
 			$this->createMock(ExternalManager::class),
 		);
 	}
@@ -145,6 +148,32 @@ class SharesUpdatedListenerTest extends \Test\TestCase {
 
 		// must not throw: user2 is still processed
 		$this->sharesUpdatedListener->handle($event);
+	}
+
+	public function testHomeSetupListenerRestoredOnException(): void {
+		$share = $this->createMock(IShare::class);
+		$user1 = $this->createUser('user1', '');
+
+		$this->manager->method('getUsersForShare')
+			->willReturn([$user1]);
+
+		$this->shareRecipientUpdater
+			->method('updateForAddedShare')
+			->willThrowException(new \RuntimeException('share update failed'));
+
+		try {
+			$this->sharesUpdatedListener->handle(new ShareCreatedEvent($share));
+			$this->fail('Expected exception was not thrown');
+		} catch (\RuntimeException) {
+		}
+
+		$this->userConfig->setValueBool($user1->getUID(), 'files_sharing', ConfigLexicon::USER_NEEDS_SHARE_REFRESH, true);
+		$this->shareRecipientUpdater
+			->expects($this->once())
+			->method('updateForUser')
+			->with($user1);
+
+		$this->homeSetupListener->handle(new UserHomeSetupEvent($user1, $this->createMock(IMountPoint::class)));
 	}
 
 	public function testShareAccessUpdated() {
