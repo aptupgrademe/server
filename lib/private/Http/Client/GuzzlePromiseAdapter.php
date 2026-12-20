@@ -34,8 +34,8 @@ class GuzzlePromiseAdapter implements IPromise {
 	 * Appends fulfillment and rejection handlers to the promise, and returns
 	 * a new promise resolving to the return value of the called handler.
 	 *
-	 * @param ?callable(IResponse): void $onFulfilled Invoked when the promise fulfills. Gets an \OCP\Http\Client\IResponse passed in as argument
-	 * @param ?callable(Exception): void $onRejected Invoked when the promise is rejected. Gets an \Exception passed in as argument
+	 * @param ?callable(IResponse): mixed $onFulfilled Invoked when the promise fulfills. Gets an \OCP\Http\Client\IResponse passed in as argument
+	 * @param ?callable(Exception): mixed $onRejected Invoked when the promise is rejected. Gets an \Exception passed in as argument
 	 *
 	 * @return IPromise
 	 * @since 28.0.0
@@ -46,23 +46,22 @@ class GuzzlePromiseAdapter implements IPromise {
 		?callable $onRejected = null,
 	): IPromise {
 		if ($onFulfilled !== null) {
-			$wrappedOnFulfilled = static function (ResponseInterface $response) use ($onFulfilled): void {
-				$onFulfilled(new Response($response));
+			$wrappedOnFulfilled = static function (mixed $value) use ($onFulfilled): mixed {
+				return $onFulfilled($value instanceof ResponseInterface ? new Response($value) : $value);
 			};
 		} else {
 			$wrappedOnFulfilled = null;
 		}
 
 		if ($onRejected !== null) {
-			$wrappedOnRejected = static function (Exception $e) use ($onRejected): void {
-				$onRejected($e);
+			$wrappedOnRejected = static function (Exception $e) use ($onRejected): mixed {
+				return $onRejected($e);
 			};
 		} else {
 			$wrappedOnRejected = null;
 		}
 
-		$this->promise->then($wrappedOnFulfilled, $wrappedOnRejected);
-		return $this;
+		return new self($this->promise->then($wrappedOnFulfilled, $wrappedOnRejected), $this->logger);
 	}
 
 	/**

@@ -34,8 +34,8 @@ interface IPromise {
 	 * Appends fulfillment and rejection handlers to the promise, and returns
 	 * a new promise resolving to the return value of the called handler.
 	 *
-	 * @param ?callable(IResponse): void $onFulfilled Invoked when the promise fulfills. Gets an \OCP\Http\Client\IResponse passed in as argument
-	 * @param ?callable(Exception): void $onRejected Invoked when the promise is rejected. Gets an \Exception passed in as argument
+	 * @param ?callable(IResponse): mixed $onFulfilled Invoked when the promise fulfills. Gets an \OCP\Http\Client\IResponse passed in as argument
+	 * @param ?callable(Exception): mixed $onRejected Invoked when the promise is rejected. Gets an \Exception passed in as argument
 	 *
 	 * @return IPromise
 	 * @since 28.0.0
