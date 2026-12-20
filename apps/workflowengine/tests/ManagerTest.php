@@ -1076,4 +1076,49 @@ class ManagerTest extends TestCase {
 		$this->expectExceptionMessage('Check OCP\WorkflowEngine\ICheck is invalid');
 		$this->manager->validateOperation(IOperation::class, 'test', [$check], 'operationData', $this->buildScope('jackie'), IEntity::class, ['MyEvent']);
 	}
+
+	public function testValidateOperationUnknownOperationClass(): void {
+		$check = ['class' => ICheck::class, 'operator' => 'is', 'value' => 'admin'];
+
+		$this->container->expects($this->never())->method('get');
+
+		$this->expectException(\UnexpectedValueException::class);
+		$this->expectExceptionMessage('Operation OCA\WorkflowEngine\Tests\DoesNotExist does not exist');
+		$this->manager->validateOperation('OCA\WorkflowEngine\Tests\DoesNotExist', 'test', [$check], 'operationData', $this->buildScope(), IEntity::class, ['MyEvent']);
+	}
+
+	public function testValidateOperationUnknownEntityClass(): void {
+		$check = ['class' => ICheck::class, 'operator' => 'is', 'value' => 'admin'];
+
+		$operationMock = $this->createMock(IOperation::class);
+		$operationMock->method('isAvailableForScope')->willReturn(true);
+		$this->container->method('get')
+			->willReturnCallback(fn (string $class) => match ($class) {
+				IOperation::class => $operationMock,
+			});
+
+		$this->expectException(\UnexpectedValueException::class);
+		$this->expectExceptionMessage('Entity OCA\WorkflowEngine\Tests\DoesNotExist does not exist');
+		$this->manager->validateOperation(IOperation::class, 'test', [$check], 'operationData', $this->buildScope(), 'OCA\WorkflowEngine\Tests\DoesNotExist', ['MyEvent']);
+	}
+
+	public function testValidateOperationUnknownCheckClass(): void {
+		$check = ['class' => 'OCA\WorkflowEngine\Tests\DoesNotExist', 'operator' => 'is', 'value' => 'admin'];
+
+		$operationMock = $this->createMock(IOperation::class);
+		$operationMock->method('isAvailableForScope')->willReturn(true);
+		$eventMock = $this->createMock(IEntityEvent::class);
+		$eventMock->method('getEventName')->willReturn('MyEvent');
+		$entityMock = $this->createMock(IEntity::class);
+		$entityMock->method('getEvents')->willReturn([$eventMock]);
+		$this->container->method('get')
+			->willReturnCallback(fn (string $class) => match ($class) {
+				IOperation::class => $operationMock,
+				IEntity::class => $entityMock,
+			});
+
+		$this->expectException(\UnexpectedValueException::class);
+		$this->expectExceptionMessage('Check OCA\WorkflowEngine\Tests\DoesNotExist does not exist');
+		$this->manager->validateOperation(IOperation::class, 'test', [$check], 'operationData', $this->buildScope(), IEntity::class, ['MyEvent']);
+	}
 }
