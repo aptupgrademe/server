@@ -816,7 +816,14 @@ class Crypt {
 			if (openssl_private_decrypt($encrypted_key, $intermediate, $private_key, OPENSSL_PKCS1_PADDING)) {
 				// decrypt the file key with the intermediate key
 				// using our own RC4 implementation
-				$output = $this->rc4Decrypt($data, $intermediate);
+				try {
+					$output = $this->rc4Decrypt($data, $intermediate);
+				} catch (\LengthException) {
+					// with a share key that does not belong to the private key, the RSA
+					// decryption can return random data (implicit rejection) that is
+					// not a valid RC4 key
+					return false;
+				}
 				$result = (strlen($output) === strlen($data));
 			}
 		} else {

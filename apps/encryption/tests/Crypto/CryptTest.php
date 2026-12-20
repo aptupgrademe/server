@@ -11,6 +11,7 @@ declare(strict_types=1);
 namespace OCA\Encryption\Tests\Crypto;
 
 use OCA\Encryption\Crypto\Crypt;
+use OCA\Encryption\Exceptions\MultiKeyDecryptException;
 use OCP\Encryption\Exceptions\GenericEncryptionException;
 use OCP\IConfig;
 use OCP\IL10N;
@@ -424,5 +425,39 @@ class CryptTest extends TestCase {
 			'content',
 			$this->crypt->multiKeyDecrypt($shareKeys['user1'], $privateKey)
 		);
+	}
+
+	public function testMultiKeyEncryptLegacy(): void {
+		$res = openssl_pkey_new();
+		openssl_pkey_export($res, $privateKey);
+		$publicKey = openssl_pkey_get_details($res)['key'];
+
+		$result = $this->crypt->multiKeyEncryptLegacy('fileKey', ['user1' => $publicKey]);
+		$this->assertEquals(
+			'fileKey',
+			$this->crypt->multiKeyDecryptLegacy($result['data'], $result['keys']['user1'], $privateKey)
+		);
+	}
+
+	/**
+	 * A share key that does not belong to the private key can decrypt to an
+	 * intermediate key that is not a valid RC4 key.
+	 */
+	#[\PHPUnit\Framework\Attributes\DataProvider(methodName: 'dataMultiKeyDecryptLegacyInvalidIntermediateKey')]
+	public function testMultiKeyDecryptLegacyInvalidIntermediateKey(int $length): void {
+		$res = openssl_pkey_new(['private_key_bits' => 4096]);
+		openssl_pkey_export($res, $privateKey);
+		$publicKey = openssl_pkey_get_details($res)['key'];
+		$this->assertTrue(openssl_public_encrypt(str_repeat('a', $length), $shareKey, $publicKey, OPENSSL_PKCS1_PADDING));
+
+		$this->expectException(MultiKeyDecryptException::class);
+		$this->crypt->multiKeyDecryptLegacy('encryptedFileKey', $shareKey, $privateKey);
+	}
+
+	public static function dataMultiKeyDecryptLegacyInvalidIntermediateKey(): array {
+		return [
+			[0],
+			[443],
+		];
 	}
 }

@@ -11,6 +11,7 @@ namespace OCA\Encryption\Crypto;
 use OC\Encryption\Exceptions\DecryptionFailedException;
 use OC\Files\Cache\Scanner;
 use OC\Files\View;
+use OCA\Encryption\Exceptions\MultiKeyDecryptException;
 use OCA\Encryption\Exceptions\MultiKeyEncryptException;
 use OCA\Encryption\Exceptions\PublicKeyMissingException;
 use OCA\Encryption\KeyManager;
@@ -133,7 +134,21 @@ class Encryption implements IEncryptionModule {
 		/* If useLegacyFileKey is not specified in header, auto-detect, to be safe */
 		$useLegacyFileKey = ((string)($header['useLegacyFileKey'] ?? '') === 'false' ? false : null);
 
-		$this->fileKey = $this->keyManager->getFileKey($this->path, $useLegacyFileKey, $this->session->decryptAllModeActivated());
+		try {
+			$this->fileKey = $this->keyManager->getFileKey($this->path, $useLegacyFileKey, $this->session->decryptAllModeActivated());
+		} catch (MultiKeyDecryptException $e) {
+			// A file without encryption header is not encrypted, so a key left at its
+			// path is not needed to write it: a new file key is generated instead.
+			if (isset($header['oc_encryption_module']) || !in_array($mode, ['w', 'w+', 'wb', 'wb+'], true)) {
+				throw $e;
+			}
+			$this->logger->warning('Could not decrypt the file key left for the unencrypted file {path}, a new one is generated', [
+				'app' => 'encryption',
+				'path' => $path,
+				'exception' => $e,
+			]);
+			$this->fileKey = '';
+		}
 
 		// always use the version from the original file, also part files
 		// need to have a correct version number if they get moved over to the

@@ -16,6 +16,7 @@ use OCA\Encryption\Crypto\Crypt;
 use OCA\Encryption\Crypto\DecryptAll;
 use OCA\Encryption\Crypto\EncryptAll;
 use OCA\Encryption\Crypto\Encryption;
+use OCA\Encryption\Exceptions\MultiKeyDecryptException;
 use OCA\Encryption\Exceptions\PublicKeyMissingException;
 use OCA\Encryption\KeyManager;
 use OCA\Encryption\Session;
@@ -216,6 +217,55 @@ class EncryptionTest extends TestCase {
 			['r', ['cipher' => 'myCipher'], 'legacyCipher', 'defaultCipher', 'fileKey', 'myCipher'],
 			['w', [], 'legacyCipher', 'defaultCipher', '', 'defaultCipher'],
 			['r', [], 'legacyCipher', 'defaultCipher', 'file_key', 'legacyCipher'],
+		];
+	}
+
+	/**
+	 * A key left at the path of an unencrypted file that can't be decrypted gets
+	 * replaced by a new file key when the file is written.
+	 */
+	#[\PHPUnit\Framework\Attributes\DataProvider(methodName: 'dataBeginWriteUnencryptedFileWithUndecryptableKey')]
+	public function testBeginWriteUnencryptedFileWithUndecryptableKey(array $header): void {
+		$this->keyManagerMock->expects($this->once())
+			->method('getFileKey')
+			->willThrowException(new MultiKeyDecryptException('multikeydecrypt with share key failed'));
+		$this->cryptMock->expects($this->once())
+			->method('generateFileKey')
+			->willReturn('newFileKey');
+
+		$this->instance->begin('/user/files/foo.txt', 'user', 'w', $header, []);
+
+		$this->assertSame('newFileKey', $this->invokePrivate($this->instance, 'fileKey'));
+	}
+
+	public static function dataBeginWriteUnencryptedFileWithUndecryptableKey(): array {
+		return [
+			[[]],
+			[['previousVersion' => 0]],
+		];
+	}
+
+	/**
+	 * The file key of an encrypted file, or of a file that is read, is not replaced.
+	 */
+	#[\PHPUnit\Framework\Attributes\DataProvider(methodName: 'dataBeginUndecryptableKeyFails')]
+	public function testBeginUndecryptableKeyFails(string $mode, array $header): void {
+		$this->keyManagerMock->expects($this->once())
+			->method('getFileKey')
+			->willThrowException(new MultiKeyDecryptException('multikeydecrypt with share key failed'));
+		$this->cryptMock->expects($this->never())
+			->method('generateFileKey');
+
+		$this->expectException(MultiKeyDecryptException::class);
+		$this->instance->begin('/user/files/foo.txt', 'user', $mode, $header, []);
+	}
+
+	public static function dataBeginUndecryptableKeyFails(): array {
+		$header = ['oc_encryption_module' => 'OC_DEFAULT_MODULE', 'cipher' => 'AES-256-CTR'];
+		return [
+			['w', $header],
+			['r', $header],
+			['r', []],
 		];
 	}
 

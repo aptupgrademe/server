@@ -158,6 +158,32 @@ class EncryptedStorageTest extends TestCase {
 	}
 
 	/**
+	 * Keys left at the path of an unencrypted file, e.g. by decrypt-all, that don't
+	 * belong to the master key must not keep the file from being written.
+	 */
+	public function testOverwriteUnencryptedFileWithLeftoverLegacyKeys(): void {
+		[
+			'view' => $view,
+			'encryptedBackingStorage' => $encryptedBackingStorage,
+		] = $this->setUpSharedObjectStoreMounts();
+		$keyManager = Server::get(KeyManager::class);
+
+		// bypasses the encryption wrapper: plain content, no `encrypted` mark
+		$encryptedBackingStorage->file_put_contents('plain.txt', 'plain content');
+		$this->assertFalse($encryptedBackingStorage->getCache()->get('plain.txt')->isEncrypted());
+
+		// a legacy share key that decrypts to an intermediate key too long for RC4
+		$this->assertTrue(openssl_public_encrypt(str_repeat('a', 443), $shareKey, $keyManager->getPublicMasterKey(), OPENSSL_PKCS1_PADDING));
+		$keyManager->setFileKey('/test1/files/enc/plain.txt', 'leftover file key');
+		$keyManager->setShareKey('/test1/files/enc/plain.txt', $keyManager->getMasterKeyId(), $shareKey);
+
+		$view->file_put_contents('enc/plain.txt', 'new content');
+
+		$this->assertEquals('new content', $view->file_get_contents('enc/plain.txt'));
+		$this->assertTrue($encryptedBackingStorage->getCache()->get('plain.txt')->isEncrypted());
+	}
+
+	/**
 	 * A folder carries no `encrypted` mark of its own while any of its children may be
 	 * encrypted, so a folder move must always take the encryption aware path.
 	 */
