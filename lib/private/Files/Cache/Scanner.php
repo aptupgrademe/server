@@ -8,12 +8,12 @@
 
 namespace OC\Files\Cache;
 
-use Doctrine\DBAL\Exception;
 use OC\Files\Filesystem;
 use OC\Files\Storage\Storage;
 use OC\Files\Storage\Wrapper\Encryption;
 use OC\Files\Storage\Wrapper\Jail;
 use OC\Hooks\BasicEmitter;
+use OCP\DB\Exception;
 use OCP\Files\Cache\ICache;
 use OCP\Files\Cache\ICacheEntry;
 use OCP\Files\Cache\IScanner;
@@ -463,67 +463,90 @@ class Scanner extends BasicEmitter implements IScanner {
 
 		try {
 			$exceptionOccurred = false;
-			$childQueue = [];
-			$newChildNames = [];
-			foreach ($newChildren as $fileMeta) {
-				$permissions = $fileMeta['scan_permissions'] ?? $fileMeta['permissions'];
-				if ($permissions === 0) {
-					continue;
-				}
-				$originalFile = $fileMeta['name'];
-				$file = trim(Filesystem::normalizePath($originalFile), '/');
-				if (trim($originalFile, '/') !== $file) {
-					// encoding mismatch, might require compatibility wrapper
-					Server::get(LoggerInterface::class)->debug('Scanner: Skipping non-normalized file name "' . $originalFile . '" in path "' . $path . '".', ['app' => 'core']);
-					$this->emit('\OC\Files\Cache\Scanner', 'normalizedNameMismatch', [$path ? $path . '/' . $originalFile : $originalFile]);
-					// skip this entry
-					continue;
-				}
+			$failedChildren = [];
+			$initialSize = $size;
+			$initialEtagChanged = $etagChanged;
+			do {
+				$restart = false;
+				$size = $initialSize;
+				$etagChanged = $initialEtagChanged;
+				$childQueue = [];
+				$newChildNames = [];
+				foreach ($newChildren as $fileMeta) {
+					$permissions = $fileMeta['scan_permissions'] ?? $fileMeta['permissions'];
+					if ($permissions === 0) {
+						continue;
+					}
+					$originalFile = $fileMeta['name'];
+					$file = trim(Filesystem::normalizePath($originalFile), '/');
+					if (trim($originalFile, '/') !== $file) {
+						// encoding mismatch, might require compatibility wrapper
+						Server::get(LoggerInterface::class)->debug('Scanner: Skipping non-normalized file name "' . $originalFile . '" in path "' . $path . '".', ['app' => 'core']);
+						$this->emit('\OC\Files\Cache\Scanner', 'normalizedNameMismatch', [$path ? $path . '/' . $originalFile : $originalFile]);
+						// skip this entry
+						continue;
+					}
 
-				$newChildNames[$file] = true;
-				$child = $path ? $path . '/' . $file : $file;
-				try {
-					$existingData = $existingChildren[$file] ?? false;
-					$data = $this->scanFile($child, $reuse, $folderId, $existingData, $lock, $fileMeta);
-					if ($data) {
-						if ($data['mimetype'] === 'httpd/unix-directory' && $recursive === self::SCAN_RECURSIVE) {
-							$childQueue[$child] = [$data['fileid'], $data['size']];
-						} elseif ($data['mimetype'] === 'httpd/unix-directory' && $recursive === self::SCAN_RECURSIVE_INCOMPLETE && $data['size'] === -1) {
-							// only recurse into folders which aren't fully scanned
-							$childQueue[$child] = [$data['fileid'], $data['size']];
-						} elseif ($data['size'] === -1) {
+					$newChildNames[$file] = true;
+					if (isset($failedChildren[$file])) {
+						// keep the cached size of an entry that could not be scanned
+						$failedSize = isset($existingChildren[$file]) ? $existingChildren[$file]->getSize() : 0;
+						if ($failedSize === -1) {
 							$size = -1;
 						} elseif ($size !== -1) {
-							$size += $data['size'];
+							$size += $failedSize;
 						}
+						continue;
+					}
+					$child = $path ? $path . '/' . $file : $file;
+					try {
+						$existingData = $existingChildren[$file] ?? false;
+						$data = $this->scanFile($child, $reuse, $folderId, $existingData, $lock, $fileMeta);
+						if ($data) {
+							if ($data['mimetype'] === 'httpd/unix-directory' && $recursive === self::SCAN_RECURSIVE) {
+								$childQueue[$child] = [$data['fileid'], $data['size']];
+							} elseif ($data['mimetype'] === 'httpd/unix-directory' && $recursive === self::SCAN_RECURSIVE_INCOMPLETE && $data['size'] === -1) {
+								// only recurse into folders which aren't fully scanned
+								$childQueue[$child] = [$data['fileid'], $data['size']];
+							} elseif ($data['size'] === -1) {
+								$size = -1;
+							} elseif ($size !== -1) {
+								$size += $data['size'];
+							}
 
-						if (isset($data['etag_changed']) && $data['etag_changed']) {
-							$etagChanged = true;
+							if (isset($data['etag_changed']) && $data['etag_changed']) {
+								$etagChanged = true;
+							}
 						}
+					} catch (Exception $ex) {
+						// might happen if inserting duplicate while a scanning
+						// process is running in parallel
+						// log and ignore
+						Server::get(LoggerInterface::class)->warning('Exception while scanning file "' . $child . '"', [
+							'app' => 'core',
+							'exception' => $ex,
+						]);
+						$exceptionOccurred = true;
+						if ($transactionActive) {
+							// the rollback discards the children scanned so far, scan them again without the failed one
+							$this->connection->rollback();
+							$transactionActive = false;
+							$this->connection->beginTransaction();
+							$transactionActive = true;
+							Server::get(IMimeTypeLoader::class)->reset();
+							$failedChildren[$file] = true;
+							$restart = true;
+							break;
+						}
+					} catch (LockedException $e) {
+						if ($transactionActive) {
+							$this->connection->rollback();
+							$transactionActive = false;
+						}
+						throw $e;
 					}
-				} catch (Exception $ex) {
-					// might happen if inserting duplicate while a scanning
-					// process is running in parallel
-					// log and ignore
-					if ($transactionActive) {
-						$this->connection->rollback();
-						$transactionActive = false;
-						$this->connection->beginTransaction();
-						$transactionActive = true;
-					}
-					Server::get(LoggerInterface::class)->debug('Exception while scanning file "' . $child . '"', [
-						'app' => 'core',
-						'exception' => $ex,
-					]);
-					$exceptionOccurred = true;
-				} catch (LockedException $e) {
-					if ($transactionActive) {
-						$this->connection->rollback();
-						$transactionActive = false;
-					}
-					throw $e;
 				}
-			}
+			} while ($restart);
 			foreach ($existingChildren as $childName => $_childData) {
 				if (!isset($newChildNames[$childName])) {
 					$child = $path ? $path . '/' . $childName : $childName;

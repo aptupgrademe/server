@@ -14,6 +14,7 @@ use OC\Files\Cache\CacheEntry;
 use OC\Files\Cache\Scanner;
 use OC\Files\Storage\Storage;
 use OC\Files\Storage\Temporary;
+use OCP\DB\Exception as DbException;
 use OCP\Files\Cache\IScanner;
 use OCP\Files\ForbiddenException;
 use OCP\IDBConnection;
@@ -590,9 +591,23 @@ class ScannerTest extends TestCase {
 			});
 		}
 
-		$scanner = new class($this->storage, $failure) extends Scanner {
+		$scanner = $this->createScannerFailingOn(['foo.txt'], $failure);
+		$scanner->setUseTransactions($useTransactions);
+		(new \ReflectionProperty(Scanner::class, 'connection'))->setValue($scanner, $connection);
+
+		$scanner->scan('');
+	}
+
+	/**
+	 * Creates a scanner whose scanFile() throws $failure for the given files.
+	 *
+	 * @param list<string> $failingFiles
+	 */
+	private function createScannerFailingOn(array $failingFiles, ?\Throwable $failure): Scanner {
+		return new class($this->storage, $failingFiles, $failure) extends Scanner {
 			public function __construct(
 				Storage $storage,
+				private array $failingFiles,
 				private ?\Throwable $failure,
 			) {
 				parent::__construct($storage);
@@ -600,16 +615,12 @@ class ScannerTest extends TestCase {
 
 			#[\Override]
 			public function scanFile($file, $reuseExisting = 0, $parentId = -1, $cacheData = null, $lock = true, $data = null) {
-				if ($file === 'foo.txt' && $this->failure !== null) {
+				if (in_array($file, $this->failingFiles, true) && $this->failure !== null) {
 					throw $this->failure;
 				}
 				return parent::scanFile($file, $reuseExisting, $parentId, $cacheData, $lock, $data);
 			}
 		};
-		$scanner->setUseTransactions($useTransactions);
-		(new \ReflectionProperty(Scanner::class, 'connection'))->setValue($scanner, $connection);
-
-		$scanner->scan('');
 	}
 
 	public function testScanChildrenCommitsTransaction(): void {
@@ -619,10 +630,86 @@ class ScannerTest extends TestCase {
 	}
 
 	public function testScanChildrenRestartsTransactionAfterChildException(): void {
-		$this->scanWithFailingChild($this->createDbalException(), $calls);
+		$this->scanWithFailingChild($this->createDbException(), $calls);
 
 		$this->assertSame(['beginTransaction', 'rollback', 'beginTransaction', 'commit'], $calls);
 		$this->assertTrue($this->cache->inCache('bar.txt'));
+	}
+
+	public function testScanChildrenSkipsChildWithDatabaseException(): void {
+		$this->storage->file_put_contents('foo.txt', 'foo');
+		$this->storage->file_put_contents('bar.txt', 'bar');
+		[$failing, $other] = array_column(iterator_to_array($this->storage->getDirectoryContent(''), false), 'name');
+
+		$this->createScannerFailingOn([$failing], $this->createDbException())->scan('');
+
+		$this->assertFalse($this->cache->inCache($failing));
+		$this->assertTrue($this->cache->inCache($other));
+	}
+
+	/**
+	 * Creates d/ with a/inner.txt, b.txt, c.txt and e.txt on a storage that lists
+	 * directory entries sorted by name, so the folder is scanned first.
+	 */
+	private function createSortedFolder(): void {
+		$this->storage = new class([]) extends Temporary {
+			#[\Override]
+			public function getDirectoryContent(string $directory): \Traversable {
+				$content = iterator_to_array(parent::getDirectoryContent($directory), false);
+				usort($content, fn (array $a, array $b): int => strcmp($a['name'], $b['name']));
+				return new \ArrayIterator($content);
+			}
+		};
+		$this->cache = new Cache($this->storage);
+		$this->storage->mkdir('d/a');
+		$this->storage->file_put_contents('d/a/inner.txt', 'inner');
+		$this->storage->file_put_contents('d/b.txt', 'bb');
+		$this->storage->file_put_contents('d/c.txt', 'ccc');
+		$this->storage->file_put_contents('d/e.txt', 'eeee');
+		$children = array_column(iterator_to_array($this->storage->getDirectoryContent('d'), false), 'name');
+		$this->assertSame(['a', 'b.txt', 'c.txt', 'e.txt'], $children);
+	}
+
+	public function testScanChildrenKeepsEntriesScannedBeforeFailedChild(): void {
+		$this->createSortedFolder();
+
+		$this->createScannerFailingOn(['d/b.txt'], $this->createDbException())->scan('');
+
+		$this->assertFalse($this->cache->inCache('d/b.txt'));
+		$folder = $this->cache->get('d/a');
+		$this->assertNotFalse($folder);
+		$this->assertSame(5, $folder->getSize());
+		$this->assertSame($folder->getId(), $this->cache->get('d/a/inner.txt')->getParentId());
+		$this->assertSame(3, $this->cache->get('d/c.txt')->getSize());
+		$this->assertSame($this->cache->getId('d'), $this->cache->get('d/c.txt')->getParentId());
+		$this->assertSame(4, $this->cache->get('d/e.txt')->getSize());
+	}
+
+	public function testScanChildrenSkipsMultipleFailedChildren(): void {
+		$this->createSortedFolder();
+
+		$this->createScannerFailingOn(['d/b.txt', 'd/c.txt'], $this->createDbException())->scan('');
+
+		$this->assertFalse($this->cache->inCache('d/b.txt'));
+		$this->assertFalse($this->cache->inCache('d/c.txt'));
+		$this->assertSame(5, $this->cache->get('d/a')->getSize());
+		$this->assertSame($this->cache->getId('d/a'), $this->cache->get('d/a/inner.txt')->getParentId());
+		$this->assertSame(4, $this->cache->get('d/e.txt')->getSize());
+		$this->assertSame(9, $this->cache->get('d')->getSize());
+	}
+
+	public function testScanChildrenKeepsCachedSizeOfFailedChild(): void {
+		$this->createSortedFolder();
+		$this->scanner = new Scanner($this->storage);
+		$this->scanner->scan('');
+		$this->assertSame(14, $this->cache->get('d')->getSize());
+		$this->storage->file_put_contents('d/e.txt', 'eeeee');
+
+		$this->createScannerFailingOn(['d/b.txt'], $this->createDbException())->scan('');
+
+		$this->assertSame(2, $this->cache->get('d/b.txt')->getSize());
+		$this->assertSame(5, $this->cache->get('d/e.txt')->getSize());
+		$this->assertSame(15, $this->cache->get('d')->getSize());
 	}
 
 	public function testScanChildrenRollsBackAndRethrowsLockedException(): void {
@@ -636,8 +723,8 @@ class ScannerTest extends TestCase {
 		$this->assertSame(['beginTransaction', 'rollback'], $calls);
 	}
 
-	private function createDbalException(): \Throwable {
-		return new \Doctrine\DBAL\Exception('duplicate');
+	private function createDbException(): \Throwable {
+		return new DbException('duplicate');
 	}
 
 	public function testScanChildrenRollsBackOnUnexpectedThrowable(): void {
@@ -653,7 +740,7 @@ class ScannerTest extends TestCase {
 	}
 
 	public function testScanChildrenWithoutTransactionsNeverTouchesThem(): void {
-		$this->scanWithFailingChild($this->createDbalException(), $calls, false);
+		$this->scanWithFailingChild($this->createDbException(), $calls, false);
 
 		$this->assertSame([], $calls);
 	}
