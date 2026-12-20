@@ -34,6 +34,16 @@ class MtimeSanitizer {
 			);
 		}
 
+		// The desktop client rejects mtimes >= 0xFFFFFFFF (discovery.cpp)
+		if ((int)$mtimeFromRequest >= 0xFFFFFFFF) {
+			throw new \InvalidArgumentException(
+				sprintf(
+					'X-OC-MTime header must be a unix timestamp in seconds before 2106-02-07, got "%s".',
+					$mtimeFromRequest
+				)
+			);
+		}
+
 		return (int)$mtimeFromRequest;
 	}
 }

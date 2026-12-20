@@ -609,14 +609,24 @@ class FilesPlugin extends ServerPlugin {
 					return false;
 				}
 				$dateTime = new \DateTimeImmutable($time);
-				$node->setCreationTime($dateTime->getTimestamp());
+				try {
+					$creationTime = MtimeSanitizer::sanitizeMtime((string)$dateTime->getTimestamp());
+				} catch (\InvalidArgumentException) {
+					return 400;
+				}
+				$node->setCreationTime($creationTime);
 				return true;
 			});
 			$propPatch->handle(self::CREATION_TIME_PROPERTYNAME, function ($time) use ($node) {
 				if (empty($time)) {
 					return false;
 				}
-				$node->setCreationTime((int)$time);
+				try {
+					$creationTime = MtimeSanitizer::sanitizeMtime((string)$time);
+				} catch (\InvalidArgumentException) {
+					return 400;
+				}
+				$node->setCreationTime($creationTime);
 				return true;
 			});
 		}

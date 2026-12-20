@@ -256,6 +256,7 @@ class NodeTest extends \Test\TestCase {
 		return [
 			[123456789, 123456789],
 			['987654321', 987654321],
+			['4294967294', 4294967294],
 		];
 	}
 
@@ -280,6 +281,7 @@ class NodeTest extends \Test\TestCase {
 	public static function invalidSanitizeMtimeProvider(): array {
 		return [
 			[-1337], [0], ['abcdef'], ['-1337'], ['0'], [12321], [24 * 60 * 60 - 1],
+			['4294967295'], ['1795523299584'],
 		];
 	}
 

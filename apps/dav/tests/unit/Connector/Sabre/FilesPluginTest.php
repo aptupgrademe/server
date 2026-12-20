@@ -498,6 +498,35 @@ class FilesPluginTest extends TestCase {
 		$this->assertEquals(200, $result[FilesPlugin::CREATIONDATE_PROPERTYNAME]);
 	}
 
+	public static function invalidCreationTimeProvider(): array {
+		return [
+			'creation_time in milliseconds' => [FilesPlugin::CREATION_TIME_PROPERTYNAME, '1795523299584'],
+			'creation_time within the first day' => [FilesPlugin::CREATION_TIME_PROPERTYNAME, '86400'],
+			'creationdate after 2106' => [FilesPlugin::CREATIONDATE_PROPERTYNAME, '2200-01-01T00:00:00+00:00'],
+		];
+	}
+
+	#[\PHPUnit\Framework\Attributes\DataProvider(methodName: 'invalidCreationTimeProvider')]
+	public function testUpdatePropsInvalidCreationTime(string $property, string $value): void {
+		$node = $this->createTestNode(File::class);
+
+		$node->expects($this->never())
+			->method('setCreationTime');
+
+		$propPatch = new PropPatch([
+			$property => $value,
+		]);
+
+		$this->plugin->handleUpdateProperties(
+			'/dummypath',
+			$propPatch
+		);
+
+		$propPatch->commit();
+
+		$this->assertEquals(400, $propPatch->getResult()[$property]);
+	}
+
 	public function testUpdatePropsReadOnlyNode(): void {
 		$node = $this->createTestNode(File::class, '/dummypath', false);
 

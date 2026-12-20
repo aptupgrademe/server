@@ -388,6 +388,10 @@ class FileTest extends TestCase {
 				'requestMtime' => -34.43,
 				'resultMtime' => null
 			],
+			'milliseconds' => [
+				'requestMtime' => '1795523299584',
+				'resultMtime' => null
+			],
 		];
 	}
 
