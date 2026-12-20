@@ -10,6 +10,7 @@ declare(strict_types=1);
 namespace Tests\Core\Command\Config\App;
 
 use OC\AppConfig;
+use OC\Config\ConfigManager;
 use OC\Core\Command\Config\App\SetConfig;
 use OCP\Config\BeforeAppConfigSetEvent;
 use OCP\EventDispatcher\IEventDispatcher;
@@ -17,6 +18,8 @@ use OCP\Exceptions\AppConfigUnknownKeyException;
 use OCP\IAppConfig;
 use PHPUnit\Framework\MockObject\MockObject;
 use Symfony\Component\Console\Command\Command;
+use Symfony\Component\Console\Helper\HelperSet;
+use Symfony\Component\Console\Helper\QuestionHelper;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Output\OutputInterface;
 use Test\TestCase;
@@ -176,6 +179,130 @@ class SetConfigTest extends TestCase {
 			->willReturnMap([
 				['value', 'newvalue'],
 				['force', true],
+			]);
+		$this->consoleInput->method('hasParameterOption')
+			->willReturnMap([
+				['--update-only', false, false],
+				['--type', false, false],
+				['--value', false, true],
+			]);
+
+		$this->assertSame(0, self::invokePrivate($this->command, 'execute', [$this->consoleInput, $this->consoleOutput]));
+	}
+
+	public function testSetValueWithNoSensitive(): void {
+		$this->command->setHelperSet(new HelperSet([new QuestionHelper()]));
+		$appConfig = $this->getAutoMock(AppConfig::class);
+		$appConfig->method('getValueType')
+			->willReturn(IAppConfig::VALUE_STRING | IAppConfig::FLAG_SENSITIVE);
+		$appConfig->method('isSensitive')
+			->willReturn(true);
+		$appConfig->expects($this->once())
+			->method('setValueString')
+			->with('app-name', 'name', 'newvalue', false, false)
+			->willReturn(true);
+		$appConfig->expects($this->once())
+			->method('updateSensitive')
+			->with('app-name', 'name', false)
+			->willReturn(true);
+		$appConfig->method('getDetails')
+			->willReturn(['sensitive' => false, 'value' => 'newvalue', 'typeString' => 'string', 'lazy' => false]);
+
+		$this->consoleInput->method('getArgument')
+			->willReturnMap([
+				['app', 'app-name'],
+				['name', 'name'],
+			]);
+		$this->consoleInput->method('getOption')
+			->willReturnMap([
+				['value', 'newvalue'],
+				['lazy', null],
+				['sensitive', false],
+				['no-interaction', true],
+			]);
+		$this->consoleInput->method('hasParameterOption')
+			->willReturnMap([
+				['--update-only', false, false],
+				['--type', false, false],
+				['--value', false, true],
+			]);
+
+		$this->assertSame(0, self::invokePrivate($this->command, 'execute', [$this->consoleInput, $this->consoleOutput]));
+	}
+
+	public function testSetBoolValueWithSensitive(): void {
+		$this->command->setHelperSet(new HelperSet([new QuestionHelper()]));
+		$appConfig = $this->getAutoMock(AppConfig::class);
+		$appConfig->method('convertTypeToInt')
+			->with('boolean')
+			->willReturn(IAppConfig::VALUE_BOOL);
+		$appConfig->method('getValueType')
+			->willReturn(IAppConfig::VALUE_BOOL);
+		$appConfig->method('isSensitive')
+			->willReturn(false);
+		$this->getAutoMock(ConfigManager::class)->method('convertToBool')
+			->with('true')
+			->willReturn(true);
+		$appConfig->expects($this->once())
+			->method('setValueBool')
+			->with('app-name', 'name', true, false)
+			->willReturn(true);
+		$appConfig->expects($this->once())
+			->method('updateSensitive')
+			->with('app-name', 'name', true)
+			->willReturn(true);
+		$appConfig->method('getDetails')
+			->willReturn(['sensitive' => true, 'value' => true, 'typeString' => 'boolean', 'lazy' => false]);
+
+		$this->consoleInput->method('getArgument')
+			->willReturnMap([
+				['app', 'app-name'],
+				['name', 'name'],
+			]);
+		$this->consoleInput->method('getOption')
+			->willReturnMap([
+				['value', 'true'],
+				['type', 'boolean'],
+				['lazy', null],
+				['sensitive', true],
+				['no-interaction', true],
+			]);
+		$this->consoleInput->method('hasParameterOption')
+			->willReturnMap([
+				['--update-only', false, false],
+				['--type', false, true],
+				['--value', false, true],
+			]);
+
+		$this->assertSame(0, self::invokePrivate($this->command, 'execute', [$this->consoleInput, $this->consoleOutput]));
+	}
+
+	public function testSetValueKeepsSensitiveWithoutOption(): void {
+		$appConfig = $this->getAutoMock(AppConfig::class);
+		$appConfig->method('getValueType')
+			->willReturn(IAppConfig::VALUE_STRING | IAppConfig::FLAG_SENSITIVE);
+		$appConfig->method('isSensitive')
+			->willReturn(true);
+		$appConfig->expects($this->once())
+			->method('setValueString')
+			->with('app-name', 'name', 'newvalue', false, true)
+			->willReturn(true);
+		$appConfig->expects($this->never())
+			->method('updateSensitive');
+		$appConfig->method('getDetails')
+			->willReturn(['sensitive' => true, 'value' => 'newvalue', 'typeString' => 'string', 'lazy' => false]);
+
+		$this->consoleInput->method('getArgument')
+			->willReturnMap([
+				['app', 'app-name'],
+				['name', 'name'],
+			]);
+		$this->consoleInput->method('getOption')
+			->willReturnMap([
+				['value', 'newvalue'],
+				['lazy', null],
+				['sensitive', null],
+				['no-interaction', true],
 			]);
 		$this->consoleInput->method('hasParameterOption')
 			->willReturnMap([

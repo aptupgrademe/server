@@ -178,6 +178,7 @@ class SetConfig extends Base {
 			 * same with sensitive status
 			 */
 			$sensitive = $input->getOption('sensitive');
+			$currSensitive = false;
 			try {
 				$currSensitive = $this->appConfig->isSensitive($appName, $configName, null);
 				if ($sensitive === null || $sensitive === $currSensitive || !$this->ask($input, $output, ($sensitive) ? 'SENSITIVE' : 'NOT SENSITIVE')) {
@@ -217,6 +218,11 @@ class SetConfig extends Base {
 				case IAppConfig::VALUE_ARRAY:
 					$updated = $this->appConfig->setValueArray($appName, $configName, $this->configManager->convertToArray($value), $lazy, $sensitive);
 					break;
+			}
+
+			// setting a value never removes the sensitive flag and setValueBool() cannot set it
+			if ($sensitive !== $currSensitive) {
+				$updated = $this->appConfig->updateSensitive($appName, $configName, $sensitive) || $updated;
 			}
 		}
 
