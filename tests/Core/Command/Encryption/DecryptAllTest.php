@@ -150,6 +150,48 @@ class DecryptAllTest extends TestCase {
 		];
 	}
 
+	public static function dataExecuteExitCode(): array {
+		return [
+			[true, 0],
+			[false, 1],
+		];
+	}
+
+	#[\PHPUnit\Framework\Attributes\DataProvider('dataExecuteExitCode')]
+	public function testExecuteExitCode(bool $decryptAllResult, int $expectedExitCode): void {
+		$instance = new DecryptAll(
+			$this->appManager,
+			$this->config,
+			$this->appConfig,
+			$this->decryptAll,
+			$this->questionHelper
+		);
+
+		$this->appConfig->expects($this->once())
+			->method('getValueBool')
+			->with('core', 'encryption_enabled', false)
+			->willReturn(false);
+
+		$this->consoleInput->expects($this->any())
+			->method('getArgument')
+			->with('user')
+			->willReturn('');
+
+		$this->questionHelper->expects($this->once())
+			->method('ask')
+			->willReturn(true);
+
+		$this->decryptAll->expects($this->once())
+			->method('decryptAll')
+			->with($this->consoleInput, $this->consoleOutput, '')
+			->willReturn($decryptAllResult);
+
+		$this->assertSame(
+			$expectedExitCode,
+			$this->invokePrivate($instance, 'execute', [$this->consoleInput, $this->consoleOutput])
+		);
+	}
+
 	public function testExecuteFailure(): void {
 		$this->expectException(\Exception::class);
 

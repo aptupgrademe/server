@@ -77,6 +77,10 @@ class DecryptAll {
 	protected function prepareEncryptionModules(InputInterface $input, OutputInterface $output, string $user): bool {
 		// prepare all encryption modules for decrypt all
 		$encryptionModules = $this->encryptionManager->getEncryptionModules();
+		if ($encryptionModules === []) {
+			$output->writeln('No encryption module is available. Enable the app that provides it, e.g. "occ app:enable encryption", and try again.');
+			return false;
+		}
 		foreach ($encryptionModules as $moduleDesc) {
 			/** @var IEncryptionModule $module */
 			$module = call_user_func($moduleDesc['callback']);

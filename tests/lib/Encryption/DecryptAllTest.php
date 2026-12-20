@@ -178,6 +178,19 @@ class DecryptAllTest extends TestCase {
 		);
 	}
 
+	public function testPrepareEncryptionModulesWithoutModules(): void {
+		$this->encryptionManager->expects($this->once())
+			->method('getEncryptionModules')
+			->willReturn([]);
+		$this->outputInterface->expects($this->once())
+			->method('writeln')
+			->with($this->stringContains('No encryption module is available'));
+
+		$this->assertFalse(
+			$this->invokePrivate($this->instance, 'prepareEncryptionModules', [$this->inputInterface, $this->outputInterface, 'user1'])
+		);
+	}
+
 	#[\PHPUnit\Framework\Attributes\DataProvider('dataTestDecryptAllUsersFiles')]
 	public function testDecryptAllUsersFiles($user): void {
 		/** @var DecryptAll&MockObject $instance */

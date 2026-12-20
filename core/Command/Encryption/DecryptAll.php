@@ -130,7 +130,7 @@ class DecryptAll extends Command {
 					$this->appConfig->setValueBool('core', 'encryption_enabled', true);
 				}
 				$this->resetMaintenanceAndTrashbin();
-				return 0;
+				return $result ? 0 : 1;
 			}
 			if ($originallyEnabled) {
 				$output->write('Enable server side encryption... ');
