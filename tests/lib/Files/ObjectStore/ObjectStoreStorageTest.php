@@ -298,4 +298,19 @@ class ObjectStoreStorageTest extends Storage {
 		$this->assertTrue($this->instance->file_exists($filePath));
 		$this->assertEquals('sample content', $this->instance->file_get_contents($filePath));
 	}
+
+	public function testCopyFromStoragePreservesMtimeOfNestedFiles(): void {
+		$source = new Temporary([]);
+		$source->mkdir('folder');
+		$source->mkdir('folder/sub');
+		$source->file_put_contents('folder/file.txt', 'foo');
+		$source->file_put_contents('folder/sub/file.txt', 'bar');
+		$source->touch('folder/file.txt', 1500000000);
+		$source->touch('folder/sub/file.txt', 1500000000);
+
+		$this->assertTrue($this->instance->copyFromStorage($source, 'folder', 'target', true));
+
+		$this->assertSame(1500000000, $this->instance->filemtime('target/file.txt'));
+		$this->assertSame(1500000000, $this->instance->filemtime('target/sub/file.txt'));
+	}
 }

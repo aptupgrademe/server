@@ -8,6 +8,7 @@
 
 namespace Test\Files\Storage;
 
+use OC\Files\Storage\Temporary;
 use OC\Files\Storage\Wrapper\Jail;
 use OC\Files\Storage\Wrapper\Wrapper;
 use OCP\Files;
@@ -245,5 +246,20 @@ class CommonTest extends Storage {
 
 		$this->assertFalse($instance->copy('source.txt', 'target.txt'));
 		$this->assertFalse(is_resource($sourceStream));
+	}
+
+	public function testMoveFromStoragePreservesMtimeOfNestedFiles(): void {
+		$source = new Temporary([]);
+		$source->mkdir('folder');
+		$source->mkdir('folder/sub');
+		$source->file_put_contents('folder/file.txt', 'foo');
+		$source->file_put_contents('folder/sub/file.txt', 'bar');
+		$source->touch('folder/file.txt', 1500000000);
+		$source->touch('folder/sub/file.txt', 1500000000);
+
+		$this->assertTrue($this->instance->moveFromStorage($source, 'folder', 'target'));
+
+		$this->assertSame(1500000000, $this->instance->filemtime('target/file.txt'));
+		$this->assertSame(1500000000, $this->instance->filemtime('target/sub/file.txt'));
 	}
 }

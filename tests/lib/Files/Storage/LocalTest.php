@@ -264,6 +264,26 @@ class LocalTest extends Storage {
 		$this->assertTrue($this->instance->file_exists('target/file.txt'));
 	}
 
+	public function testMoveFromNonLocalStoragePreservesMtime(): void {
+		$sourceDir = Server::get(ITempManager::class)->getTemporaryFolder();
+		$source = new \OC\Files\Storage\CommonTest(['datadir' => $sourceDir]);
+		$source->file_put_contents('file.txt', 'foo');
+		$source->mkdir('folder');
+		$source->file_put_contents('folder/file.txt', 'bar');
+		$source->touch('file.txt', 1500000000);
+		$source->touch('folder/file.txt', 1500000000);
+
+		try {
+			$this->assertTrue($this->instance->moveFromStorage($source, 'file.txt', 'file.txt'));
+			$this->assertTrue($this->instance->moveFromStorage($source, 'folder', 'folder'));
+		} finally {
+			Files::rmdirr($sourceDir);
+		}
+
+		$this->assertSame(1500000000, $this->instance->filemtime('file.txt'));
+		$this->assertSame(1500000000, $this->instance->filemtime('folder/file.txt'));
+	}
+
 	public function testFopenRestoresUmaskWhenTheWritePathThrows(): void {
 		$storage = new class(['datadir' => $this->tmpDir]) extends Local {
 			#[\Override]
