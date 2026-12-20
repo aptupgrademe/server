@@ -20,10 +20,13 @@ use OCP\DB\QueryBuilder\ITypedQueryBuilder;
 use OCP\Files\IMimeTypeDetector;
 use OCP\Files\IMimeTypeLoader;
 use OCP\Files\IRootFolder;
+use OCP\Files\Mount\IMountPoint;
 use OCP\Files\NotFoundException;
 use OCP\IAppConfig;
 use OCP\IConfig;
 use OCP\IDBConnection;
+use OCP\Server;
+use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\MockObject\MockObject;
 use Test\TestCase;
 
@@ -259,6 +262,71 @@ class LocalPreviewStorageTest extends TestCase {
 		$count = $this->storage->scan();
 
 		$this->assertSame(3, $count);
+	}
+
+	private function insertFilecacheRow(IDBConnection $connection, int $storageId, string $path): int {
+		$qb = $connection->getQueryBuilder();
+		$qb->insert('filecache')
+			->values([
+				'storage' => $qb->createNamedParameter($storageId, IQueryBuilder::PARAM_INT),
+				'path' => $qb->createNamedParameter($path),
+				'path_hash' => $qb->createNamedParameter(md5($path)),
+				'parent' => $qb->createNamedParameter(-1, IQueryBuilder::PARAM_INT),
+				'name' => $qb->createNamedParameter(basename($path)),
+				'mimetype' => $qb->createNamedParameter(42, IQueryBuilder::PARAM_INT),
+				'size' => $qb->createNamedParameter(1000, IQueryBuilder::PARAM_INT),
+				'mtime' => $qb->createNamedParameter(1000, IQueryBuilder::PARAM_INT),
+				'storage_mtime' => $qb->createNamedParameter(1000, IQueryBuilder::PARAM_INT),
+				'etag' => $qb->createNamedParameter('abc'),
+			])
+			->executeStatement();
+		return $qb->getLastInsertId();
+	}
+
+	private function filecacheRowExists(IDBConnection $connection, int $fileId): bool {
+		$qb = $connection->getQueryBuilder();
+		$result = $qb->select('fileid')
+			->from('filecache')
+			->where($qb->expr()->eq('fileid', $qb->createNamedParameter($fileId, IQueryBuilder::PARAM_INT)))
+			->executeQuery();
+		$exists = $result->fetchOne() !== false;
+		$result->closeCursor();
+		return $exists;
+	}
+
+	/**
+	 * Legacy filecache entries of previews must only be looked up and removed
+	 * in the root storage, not in another storage with the same path.
+	 */
+	#[Group('DB')]
+	public function testScanOnlyRemovesLegacyFilecacheEntriesOfRootStorage(): void {
+		$connection = Server::get(IDBConnection::class);
+		$rootStorageId = 1000067536;
+		$otherStorageId = 1000067537;
+
+		$mountPoint = $this->createMock(IMountPoint::class);
+		$mountPoint->method('getNumericStorageId')->willReturn($rootStorageId);
+		$this->getAutoMock(IRootFolder::class)->method('getMountPoint')->willReturn($mountPoint);
+		$storage = $this->createInstanceWithMocks(LocalPreviewStorage::class, ['connection' => $connection]);
+
+		$originalId = $this->insertFilecacheRow($connection, $rootStorageId, 'files/original.jpg');
+		$legacyFolder = 'appdata_test/preview/' . $originalId;
+		$rootLegacyId = $this->insertFilecacheRow($connection, $rootStorageId, $legacyFolder . '/1024-1024.jpg');
+		$otherId = $this->insertFilecacheRow($connection, $otherStorageId, $legacyFolder . '/256-256.jpg');
+		$previewPath = $this->createFlatPreviewFile($originalId, '1024-1024.jpg');
+		file_put_contents(dirname($previewPath) . '/256-256.jpg', 'fake preview data');
+
+		try {
+			$this->assertSame(2, $storage->scan());
+
+			$this->assertFalse($this->filecacheRowExists($connection, $rootLegacyId));
+			$this->assertTrue($this->filecacheRowExists($connection, $otherId));
+		} finally {
+			$qb = $connection->getQueryBuilder();
+			$qb->delete('filecache')
+				->where($qb->expr()->in('storage', $qb->createNamedParameter([$rootStorageId, $otherStorageId], IQueryBuilder::PARAM_INT_ARRAY)))
+				->executeStatement();
+		}
 	}
 
 	private function makePreview(int $fileId = self::FILE_ID): Preview {

@@ -353,12 +353,13 @@ class LocalPreviewStorage implements IPreviewStorage {
 			return [];
 		}
 
+		$rootStorageId = $this->rootFolder->getMountPoint()->getNumericStorageId();
 		$result = [];
 		$qb = $this->connection->getTypedQueryBuilder();
 		$qb->selectColumns('fileid', 'storage', 'etag', 'mimetype', 'parent', 'path_hash')
 			->from('filecache')
 			->where($qb->expr()->in('path_hash', $qb->createParameter('pathHashes')))
-			->runAcrossAllShards();
+			->andWhere($qb->expr()->eq('storage', $qb->createNamedParameter($rootStorageId, IQueryBuilder::PARAM_INT)));
 		foreach (array_chunk($pathHashes, IQueryBuilder::MAX_IN_PARAMETERS) as $chunk) {
 			$qb->setParameter('pathHashes', $chunk, IQueryBuilder::PARAM_STR_ARRAY);
 			$rows = $qb->executeQuery();
