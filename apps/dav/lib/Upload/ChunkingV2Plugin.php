@@ -8,7 +8,6 @@ declare(strict_types=1);
 
 namespace OCA\DAV\Upload;
 
-use Exception;
 use InvalidArgumentException;
 use OC\Files\Filesystem;
 use OC\Files\ObjectStore\ObjectStoreStorage;
@@ -390,33 +389,30 @@ class ChunkingV2Plugin extends ServerPlugin {
 		$exists = $rootFolder->nodeExists($targetAbsolutePath);
 
 		$uploadFile->lock(ILockingProvider::LOCK_SHARED);
-		$this->emitPreHooks($targetAbsolutePath, $exists);
+		$lockType = ILockingProvider::LOCK_SHARED;
 		try {
+			$this->emitPreHooks($targetAbsolutePath, $exists);
 			$uploadFile->changeLock(ILockingProvider::LOCK_EXCLUSIVE);
+			$lockType = ILockingProvider::LOCK_EXCLUSIVE;
 			$previousSize = $uploadFile->getSize();
 			$size = $storage->completeChunkedWrite($storagePath, $this->uploadId);
 			$storage->getUpdater()->update($storagePath, null, $size - $previousSize);
 			$uploadFile->changeLock(ILockingProvider::LOCK_SHARED);
-		} catch (Exception $e) {
-			$uploadFile->unlock(ILockingProvider::LOCK_EXCLUSIVE);
-			throw $e;
-		}
+			$lockType = ILockingProvider::LOCK_SHARED;
 
-		// If the file was not uploaded to the user storage directly we need to copy/move it
-		try {
+			// If the file was not uploaded to the user storage directly we need to copy/move it
 			$uploadFileAbsolutePath = $uploadFile->getFileInfo()->getPath();
 			if ($uploadFileAbsolutePath !== $targetAbsolutePath) {
-				$uploadFile = $rootFolder->get($uploadFile->getFileInfo()->getPath());
+				$tempFile = $rootFolder->get($uploadFileAbsolutePath);
 				if ($exists) {
-					$uploadFile->copy($targetAbsolutePath);
+					$tempFile->copy($targetAbsolutePath);
 				} else {
-					$uploadFile->move($targetAbsolutePath);
+					$tempFile->move($targetAbsolutePath);
 				}
 			}
 			$this->emitPostHooks($targetAbsolutePath, $exists);
-		} catch (Exception $e) {
-			$uploadFile->unlock(ILockingProvider::LOCK_SHARED);
-			throw $e;
+		} finally {
+			$uploadFile->unlock($lockType);
 		}
 	}
 

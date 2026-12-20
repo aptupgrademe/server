@@ -9,24 +9,35 @@ declare(strict_types=1);
 
 namespace OCA\DAV\Tests\unit\Upload;
 
+use OC\Files\Filesystem;
+use OC\Files\Node\File as FileNode;
 use OC\Files\ObjectStore\ObjectStoreStorage;
 use OC\Files\ObjectStore\S3;
 use OC\Files\Storage\Wrapper\Encryption;
+use OC\Lock\MemcacheLockingProvider;
+use OC\Memcache\ArrayCache;
 use OC\Memcache\Redis;
+use OC_Hook;
 use OCA\DAV\Connector\Sabre\Directory;
 use OCA\DAV\Connector\Sabre\File;
 use OCA\DAV\Upload\ChunkingV2Plugin;
 use OCA\DAV\Upload\FutureFile;
 use OCA\DAV\Upload\UploadFile;
 use OCA\DAV\Upload\UploadFolder;
+use OCP\AppFramework\Utility\ITimeFactory;
 use OCP\Files\Cache\IPropagator;
 use OCP\Files\FileInfo;
 use OCP\Files\Folder;
+use OCP\Files\IRootFolder;
 use OCP\Files\Storage\IChunkedFileWrite;
+use OCP\HintException;
 use OCP\ICache;
 use OCP\ICacheFactory;
 use OCP\IConfig;
+use OCP\Lock\ILockingProvider;
+use OCP\Lock\LockedException;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\MockObject\MockObject;
 use Sabre\DAV\Exception\MethodNotAllowed;
 use Sabre\DAV\Exception\NotFound;
@@ -251,6 +262,70 @@ class ChunkingV2PluginTest extends TestCase {
 		$this->assertFalse($this->createPlugin()->beforePut($this->request, $this->response));
 	}
 
+	// beforeMove() stores the file metadata through View::putFileInfo() after completing the upload
+	#[Group('DB')]
+	public function testBeforeMoveReleasesLockOfTargetAfterCompletingChunkedWrite(): void {
+		$lockingProvider = $this->createLockingProvider(new ArrayCache());
+
+		$storage = $this->createChunkedWriteStorage();
+		$storage->expects($this->once())
+			->method('completeChunkedWrite')
+			->with('files/dir/f.bin', 'upload-token')
+			->willReturn(6291456);
+
+		$this->mockMoveToLockableTarget($storage, $lockingProvider);
+
+		$this->assertFalse($this->createPlugin()->beforeMove('uploads/admin/upload-id/.file', 'files/admin/dir/f.bin'));
+		$this->assertFalse($lockingProvider->isLocked('files/dir/f.bin', ILockingProvider::LOCK_SHARED));
+		$this->assertFalse($lockingProvider->isLocked('files/dir/f.bin', ILockingProvider::LOCK_EXCLUSIVE));
+	}
+
+	public function testBeforeMoveReleasesSharedLockWhenTargetIsLockedByOthers(): void {
+		$memcache = new ArrayCache();
+		$lockingProvider = $this->createLockingProvider($memcache);
+		$otherRequest = $this->createLockingProvider($memcache);
+		$otherRequest->acquireLock('files/dir/f.bin', ILockingProvider::LOCK_SHARED);
+
+		$storage = $this->createChunkedWriteStorage();
+		$storage->expects($this->never())->method('completeChunkedWrite');
+
+		$this->mockMoveToLockableTarget($storage, $lockingProvider);
+
+		try {
+			$this->createPlugin()->beforeMove('uploads/admin/upload-id/.file', 'files/admin/dir/f.bin');
+			$this->fail('Expected the upload to fail because the target is locked');
+		} catch (LockedException) {
+		}
+
+		$otherRequest->releaseLock('files/dir/f.bin', ILockingProvider::LOCK_SHARED);
+		$this->assertFalse($lockingProvider->isLocked('files/dir/f.bin', ILockingProvider::LOCK_SHARED));
+	}
+
+	public function testBeforeMoveReleasesSharedLockWhenPreHookAborts(): void {
+		$lockingProvider = $this->createLockingProvider(new ArrayCache());
+
+		$storage = $this->createChunkedWriteStorage();
+		$storage->expects($this->never())->method('completeChunkedWrite');
+
+		$this->mockMoveToLockableTarget($storage, $lockingProvider);
+
+		OC_Hook::connect(Filesystem::CLASSNAME, Filesystem::signal_write, self::class, 'abortingHook');
+		try {
+			$this->createPlugin()->beforeMove('uploads/admin/upload-id/.file', 'files/admin/dir/f.bin');
+			$this->fail('Expected the upload to be aborted by the pre hook');
+		} catch (HintException) {
+		} finally {
+			OC_Hook::clear(Filesystem::CLASSNAME, Filesystem::signal_write);
+			OC_Hook::$thrownExceptions = [];
+		}
+
+		$this->assertFalse($lockingProvider->isLocked('files/dir/f.bin', ILockingProvider::LOCK_SHARED));
+	}
+
+	public static function abortingHook(): void {
+		throw new HintException('Upload aborted by hook');
+	}
+
 	private function createPlugin(): ChunkingV2Plugin {
 		$config = $this->createMock(IConfig::class);
 		$config->method('getSystemValue')
@@ -305,6 +380,58 @@ class ChunkingV2PluginTest extends TestCase {
 		$parent = $this->createMock(Directory::class);
 		$parent->method('getNode')->willReturn($folder);
 		return $parent;
+	}
+
+	private function createLockingProvider(ArrayCache $memcache): ILockingProvider {
+		return new MemcacheLockingProvider($memcache, $this->createMock(ITimeFactory::class));
+	}
+
+	/**
+	 * Mock the final MOVE of an upload that was written directly to the
+	 * existing target file, whose locks are taken on the given provider.
+	 */
+	private function mockMoveToLockableTarget(ObjectStoreStorage&MockObject $storage, ILockingProvider $lockingProvider): void {
+		$node = $this->createMock(FileNode::class);
+		$node->method('isUpdateable')->willReturn(true);
+		$node->method('getStorage')->willReturn($storage);
+		$node->method('getSize')->willReturn(5242880);
+		$node->method('getFileInfo')->willReturn($this->createFileInfo('/admin/files/dir/f.bin'));
+		$node->method('lock')
+			->willReturnCallback(static fn (int $type) => $lockingProvider->acquireLock('files/dir/f.bin', $type));
+		$node->method('changeLock')
+			->willReturnCallback(static fn (int $type) => $lockingProvider->changeLock('files/dir/f.bin', $type));
+		$node->method('unlock')
+			->willReturnCallback(static fn (int $type) => $lockingProvider->releaseLock('files/dir/f.bin', $type));
+
+		$target = $this->createMock(File::class);
+		$target->method('getNode')->willReturn($node);
+		$target->method('getId')->willReturn(42);
+		$target->method('getInternalPath')->willReturn('files/dir/f.bin');
+
+		$destinationParent = $this->createDestinationParent();
+		$destinationParent->method('getFileInfo')->willReturn($this->createFileInfo('/admin/files/dir'));
+
+		$rootFolder = $this->createMock(IRootFolder::class);
+		$rootFolder->method('nodeExists')->with('/admin/files/dir/f.bin')->willReturn(true);
+		$this->overwriteService(IRootFolder::class, $rootFolder);
+
+		$uploadFolder = $this->createUploadFolder($storage);
+		$source = $this->createMock(FutureFile::class);
+		$this->tree->method('getNodeForPath')
+			->willReturnCallback(static fn (string $path) => match ($path) {
+				'uploads/admin/upload-id' => $uploadFolder,
+				'uploads/admin/upload-id/.file' => $source,
+				'files/admin/dir/f.bin' => $target,
+				'files/admin/dir' => $destinationParent,
+				default => throw new NotFound(),
+			});
+		$this->mockRequest('uploads/admin/upload-id/.file', []);
+	}
+
+	private function createFileInfo(string $path): FileInfo&MockObject {
+		$fileInfo = $this->createMock(FileInfo::class);
+		$fileInfo->method('getPath')->willReturn($path);
+		return $fileInfo;
 	}
 
 	private function mockTree(UploadFolder $uploadFolder, ?File $target, ?Directory $destinationParent = null): void {
