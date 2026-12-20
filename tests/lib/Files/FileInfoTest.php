@@ -41,6 +41,21 @@ class FileInfoTest extends TestCase {
 		$this->assertSame(0, $info->getSize(false));
 	}
 
+	public static function staleZeroPlaintextSizeProvider(): array {
+		return [
+			'larger than the encryption header' => [20000],
+			'smaller than the encryption header' => [5000],
+		];
+	}
+
+	#[\PHPUnit\Framework\Attributes\DataProvider(methodName: 'staleZeroPlaintextSizeProvider')]
+	public function testGetSizeEncryptedFileWithStaleZeroPlaintextSize(int $size): void {
+		// Files uploaded before `unencrypted_size` was maintained for new files keep a 0 there
+		$info = $this->makeFileInfo(['encrypted' => true, 'size' => $size, 'unencrypted_size' => 0]);
+		$this->assertSame($size, $info->getSize(true));
+		$this->assertSame($size, $info->getSize(false));
+	}
+
 	public function testGetSizeEncryptedNonZero(): void {
 		$info = $this->makeFileInfo(['encrypted' => true, 'size' => 16384, 'unencrypted_size' => 5000]);
 		$this->assertSame(5000, $info->getSize(true));

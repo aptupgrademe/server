@@ -21,6 +21,11 @@ use OCP\IUser;
  */
 class FileInfo implements \OCP\Files\FileInfo, \ArrayAccess {
 	/**
+	 * Size of the header server side encryption writes in front of the file content
+	 */
+	private const ENCRYPTION_HEADER_SIZE = 8192;
+
+	/**
 	 * @var \OCP\Files\Mount\IMountPoint
 	 */
 	private $mount;
@@ -73,6 +78,11 @@ class FileInfo implements \OCP\Files\FileInfo, \ArrayAccess {
 	 * flag comes from end-to-end encryption, which does not maintain `unencrypted_size`.
 	 * There the propagated value is only meaningful once a child entry contributed one.
 	 *
+	 * Files written before `unencrypted_size` was maintained for new uploads still have it
+	 * set to 0 next to their real size. On scanned storages `size` holds the plaintext size,
+	 * on object storage the stored size, so an empty encrypted file is cached with a size of
+	 * 0 or of a bare encryption header. A 0 next to any other size is not trusted.
+	 *
 	 * @param array|ICacheEntry $data
 	 */
 	private static function hasPlaintextSize($data): bool {
@@ -84,7 +94,7 @@ class FileInfo implements \OCP\Files\FileInfo, \ArrayAccess {
 			return $data['unencrypted_size'] > 0;
 		}
 
-		return true;
+		return $data['unencrypted_size'] > 0 || (int)($data['size'] ?? 0) === self::ENCRYPTION_HEADER_SIZE;
 	}
 
 	#[\Override]
