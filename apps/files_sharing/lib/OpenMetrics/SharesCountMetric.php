@@ -63,13 +63,18 @@ class SharesCountMetric implements IMetricFamily {
 			->groupBy('share_type')
 			->executeQuery();
 
-		if ($result->rowCount() === 0) {
-			yield new Metric(0);
-			return;
+		$hasRows = false;
+		try {
+			foreach ($result->iterateAssociative() as $row) {
+				$hasRows = true;
+				yield new Metric($row['count'], ['type' => $types[$row['share_type']]]);
+			}
+		} finally {
+			$result->closeCursor();
 		}
 
-		foreach ($result->iterateAssociative() as $row) {
-			yield new Metric($row['count'], ['type' => $types[$row['share_type']]]);
+		if (!$hasRows) {
+			yield new Metric(0);
 		}
 	}
 }
