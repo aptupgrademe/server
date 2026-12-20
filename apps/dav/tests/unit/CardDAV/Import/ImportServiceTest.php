@@ -133,4 +133,73 @@ class ImportServiceTest extends \Test\TestCase {
 			$this->assertSame(ImportDisposition::Created, $event->disposition);
 		}
 	}
+
+	#[DataProvider('validationProvider')]
+	public function testImportWithEmptyUID(int $validation): void {
+		$cardsToImport = [
+			new VCard(['VERSION' => '3.0', 'UID' => '', 'FN' => 'Erika Mustermann', 'N' => 'Mustermann;Erika;;;'], false),
+			new VCard(['VERSION' => '3.0', 'UID' => ' ', 'FN' => 'Max Mustermann', 'N' => 'Mustermann;Max;;;'], false),
+		];
+		$options = new ContactsImportOptions();
+		$options->setValidate($validation);
+
+		$this->addressBook->method('getKey')->willReturn('1');
+
+		$lookedUpUIDs = [];
+		$this->backend->expects($this->exactly(2))
+			->method('getCardByUID')
+			->willReturnCallback(function (int $addressBookId, string $uid) use (&$lookedUpUIDs): ?array {
+				$lookedUpUIDs[] = $uid;
+				return null;
+			});
+
+		$cards = [];
+		$this->backend->expects($this->exactly(2))
+			->method('createCard')
+			->willReturnCallback(function (int $addressBookId, string $uri, string $data) use (&$cards): string {
+				$cards[] = Reader::read($data);
+				return 'etag';
+			});
+
+		$generator = static fn (): \Generator => yield from $cardsToImport;
+		$result = iterator_to_array($this->service->importProcess(null, $this->addressBook, $options, $generator), false);
+
+		$this->assertCount(2, $result);
+		$this->assertCount(2, array_unique($lookedUpUIDs));
+		foreach ($cards as $index => $card) {
+			$this->assertNotSame('', trim($lookedUpUIDs[$index]));
+			$this->assertSame($lookedUpUIDs[$index], (string)$card->UID);
+			$this->assertSame(ImportDisposition::Created, $result[$index]->disposition);
+		}
+	}
+
+	public function testImportTextWithEmptyUID(): void {
+		$stream = fopen('php://memory', 'r+');
+		fwrite($stream,
+			"BEGIN:VCARD\r\nVERSION:3.0\r\nUID:\r\nFN:Erika Mustermann\r\nN:Mustermann;Erika;;;\r\nEND:VCARD\r\n"
+			. "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:\r\nFN:Max Mustermann\r\nN:Mustermann;Max;;;\r\nEND:VCARD\r\n"
+			. "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:\r\nFN:John Doe\r\nN:Doe;John;;;\r\nEND:VCARD\r\n"
+		);
+		rewind($stream);
+		$options = new ContactsImportOptions();
+		$options->setCounts(true);
+
+		$this->addressBook->method('getKey')->willReturn('1');
+		$this->backend->method('getCardByUID')->willReturn(null);
+
+		$cards = [];
+		$this->backend->expects($this->exactly(3))
+			->method('createCard')
+			->willReturnCallback(function (int $addressBookId, string $uri, string $data) use (&$cards): string {
+				$cards[] = Reader::read($data);
+				return 'etag';
+			});
+
+		$result = iterator_to_array($this->service->import($stream, $this->addressBook, $options), false);
+
+		$this->assertCount(4, $result);
+		$this->assertSame(3, $result[0]->vcard);
+		$this->assertSame(['Erika Mustermann', 'Max Mustermann', 'John Doe'], array_map(fn ($card) => (string)$card->FN, $cards));
+		$this->assertCount(3, array_unique(array_map(fn ($card) => (string)$card->UID, $cards)));
+	}
 }

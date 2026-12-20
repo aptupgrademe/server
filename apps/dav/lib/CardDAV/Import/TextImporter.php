@@ -100,9 +100,9 @@ class TextImporter {
 			}
 			// if component start and end are found, add the component to the structure
 			if ($componentStart !== null && $componentEnd !== null) {
-				// components without an id get a generated non-numeric key, so they neither share a
-				// bucket nor collide with numeric ids
-				$this->structure[$componentType][$componentId ?? UUIDUtil::getUUID()][] = [
+				// components without an id or with an empty one get a generated non-numeric key, so they
+				// neither share a bucket nor collide with numeric ids
+				$this->structure[$componentType][($componentId ?? '') === '' ? UUIDUtil::getUUID() : $componentId][] = [
 					$componentType,
 					$componentId,
 					$componentStart,
