@@ -25,6 +25,7 @@ use OCP\IAppConfig;
 use OCP\IConfig;
 use OCP\IDBConnection;
 use PHPUnit\Framework\MockObject\MockObject;
+use Psr\Log\LoggerInterface;
 use Test\TestCase;
 
 class LocalPreviewStorageTest extends TestCase {
@@ -150,6 +151,27 @@ class LocalPreviewStorageTest extends TestCase {
 		$count = $this->storage->scan();
 
 		$this->assertSame(1, $count);
+	}
+
+	/**
+	 * A temporary file left behind by an interrupted write is not a preview.
+	 */
+	public function testScanSkipsTemporaryFiles(): void {
+		$this->setMigrationDone();
+		$path = $this->createFlatPreviewFile(self::FILE_ID, '1024-1024.jpg');
+		file_put_contents($path . '.0123456789abcdef.part', 'partial');
+
+		$filecacheRow = [
+			'fileid' => (string)self::FILE_ID,
+			'storage' => '42',
+			'etag' => 'abc',
+			'mimetype' => '6',
+		];
+		$this->getAutoMock(IDBConnection::class)->method('getTypedQueryBuilder')
+			->willReturn($this->buildQueryBuilderMock([$filecacheRow]));
+		$this->getAutoMock(LoggerInterface::class)->expects($this->never())->method('error');
+
+		$this->assertSame(1, $this->storage->scan());
 	}
 
 	/**
@@ -311,5 +333,34 @@ class LocalPreviewStorageTest extends TestCase {
 		$preview = $this->makePreview();
 
 		$this->assertFalse($this->storage->previewExists($preview));
+	}
+
+	public function testWritePreviewLeavesNoTemporaryFile(): void {
+		$preview = $this->makePreview();
+		$this->assertSame(12, $this->storage->writePreview($preview, 'preview data'));
+		$this->assertSame(19, $this->storage->writePreview($preview, 'longer preview data'));
+
+		$path = stream_get_meta_data($this->storage->readPreview($preview))['uri'];
+		$this->assertSame([basename($path)], array_values(array_diff(scandir(dirname($path)), ['.', '..'])));
+		$this->assertSame('longer preview data', file_get_contents($path));
+	}
+
+	/**
+	 * The size has to come from the file as it is now, even after another
+	 * request overwrote it.
+	 */
+	public function testGetPreviewSizeReturnsTheSizeOfTheCurrentFile(): void {
+		$preview = $this->makePreview();
+		$this->storage->writePreview($preview, 'preview data');
+		$this->assertSame(12, $this->storage->getPreviewSize($preview));
+
+		$this->storage->writePreview($preview, 'longer preview data');
+		$this->assertSame(19, $this->storage->getPreviewSize($preview));
+	}
+
+	public function testGetPreviewSizeWhenFileIsMissing(): void {
+		$preview = $this->makePreview();
+
+		$this->assertNull($this->storage->getPreviewSize($preview));
 	}
 }

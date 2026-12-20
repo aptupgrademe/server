@@ -47,6 +47,11 @@ class StorageFactory implements IPreviewStorage {
 		return $this->getBackend()->previewExists($preview);
 	}
 
+	#[Override]
+	public function getPreviewSize(Preview $preview): ?int {
+		return $this->getBackend()->getPreviewSize($preview);
+	}
+
 	private function getBackend(): IPreviewStorage {
 		if ($this->backend) {
 			return $this->backend;

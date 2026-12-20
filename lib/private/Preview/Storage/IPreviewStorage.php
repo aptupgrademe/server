@@ -58,6 +58,12 @@ interface IPreviewStorage {
 	public function previewExists(Preview $preview): bool;
 
 	/**
+	 * Size of the stored data of a preview, or null if the size in its row is
+	 * authoritative.
+	 */
+	public function getPreviewSize(Preview $preview): ?int;
+
+	/**
 	 * Migration helper
 	 *
 	 * Called before the migrated preview rows are inserted, inside the same

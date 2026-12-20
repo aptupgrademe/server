@@ -739,6 +739,14 @@ class Generator {
 			if ($preview === null) {
 				throw new \RuntimeException('Unable to save a preview because it already exists but fetching it again yield nothing');
 			}
+
+			// The stored data may have been overwritten by a concurrent request
+			// whose bytes differ, so the size in the row has to follow it. Check
+			// again after each update, another request may write in between.
+			while (($storedSize = $this->storageFactory->getPreviewSize($preview)) !== null && $storedSize !== $preview->getSize()) {
+				$preview->setSize($storedSize);
+				$preview = $this->previewMapper->update($preview);
+			}
 			return $preview;
 		}
 	}

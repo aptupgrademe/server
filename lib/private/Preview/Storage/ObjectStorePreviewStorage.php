@@ -204,6 +204,13 @@ class ObjectStorePreviewStorage implements IPreviewStorage {
 		return true;
 	}
 
+	#[Override]
+	public function getPreviewSize(Preview $preview): ?int {
+		// Objects are keyed by the preview id and never shared, so the row is
+		// authoritative.
+		return null;
+	}
+
 	public function getUrn(Preview $preview, array $config): string {
 		if ($preview->getOldFileId()) {
 			return ($config['arguments']['objectPrefix'] ?? 'urn:oid:') . $preview->getOldFileId();

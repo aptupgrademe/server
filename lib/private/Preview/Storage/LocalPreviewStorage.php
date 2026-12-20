@@ -31,6 +31,7 @@ use RecursiveIteratorIterator;
 
 class LocalPreviewStorage implements IPreviewStorage {
 	private const int SCAN_BATCH_SIZE = 1000;
+	private const string TMP_SUFFIX = '.part';
 
 	public function __construct(
 		private readonly IConfig $config,
@@ -48,7 +49,16 @@ class LocalPreviewStorage implements IPreviewStorage {
 	public function writePreview(Preview $preview, mixed $stream): int {
 		$previewPath = $this->constructPath($preview);
 		$this->createParentFiles($previewPath);
-		return file_put_contents($previewPath, $stream);
+
+		// Concurrent requests write the same path, so move the complete file
+		// into place and never let readers see a partially written one.
+		$tmpPath = $previewPath . '.' . bin2hex(random_bytes(8)) . self::TMP_SUFFIX;
+		$size = file_put_contents($tmpPath, $stream);
+		if ($size === false || !rename($tmpPath, $previewPath)) {
+			@unlink($tmpPath);
+			throw new NotPermittedException('Unable to write preview at ' . $previewPath);
+		}
+		return $size;
 	}
 
 	#[Override]
@@ -79,6 +89,16 @@ class LocalPreviewStorage implements IPreviewStorage {
 	#[Override]
 	public function previewExists(Preview $preview): bool {
 		return is_file($this->constructPath($preview));
+	}
+
+	#[Override]
+	public function getPreviewSize(Preview $preview): ?int {
+		// All requests generating the same preview share this file, so it may
+		// hold the bytes of a request that lost the insert race.
+		$previewPath = $this->constructPath($preview);
+		clearstatcache(true, $previewPath);
+		$size = @filesize($previewPath);
+		return $size === false ? null : $size;
 	}
 
 	public function getRootFolder(): string {
@@ -174,7 +194,7 @@ class LocalPreviewStorage implements IPreviewStorage {
 			}
 
 			$filePath = $file->getPathname();
-			if (isset($skipPaths[$filePath])) {
+			if (isset($skipPaths[$filePath]) || str_ends_with($filePath, self::TMP_SUFFIX)) {
 				continue;
 			}
 

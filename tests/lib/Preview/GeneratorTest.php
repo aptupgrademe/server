@@ -14,6 +14,7 @@ use OC\Preview\Generator;
 use OC\Preview\GeneratorHelper;
 use OC\Preview\PreviewMigrationService;
 use OC\Preview\Storage\StorageFactory;
+use OCP\DB\Exception as DBException;
 use OCP\EventDispatcher\IEventDispatcher;
 use OCP\Files\File;
 use OCP\Files\Mount\IMountPoint;
@@ -961,5 +962,80 @@ class GeneratorTest extends TestCase {
 		$this->expectException(NotFoundException::class);
 
 		$this->generator->getPreview($file, 100, 100, false);
+	}
+
+	/**
+	 * Concurrent requests write the same local file, so the request that loses
+	 * the insert race may leave its own bytes behind the row of the winner.
+	 */
+	public function testSavePreviewAfterLosingTheRaceTakesTheStoredSize(): void {
+		$winner = $this->makePreviewEntity(768, 1024);
+		$winner->setSize(77509);
+		$this->setUpLostInsertRace($winner);
+		$this->getAutoMock(StorageFactory::class)->method('getPreviewSize')->willReturn(76714);
+
+		$this->getAutoMock(PreviewMapper::class)->expects($this->once())
+			->method('update')
+			->willReturnCallback(function (Preview $preview): Preview {
+				$this->assertSame(76714, $preview->getSize());
+				return $preview;
+			});
+
+		$result = $this->generator->savePreview($this->makeLosingPreviewEntry(), $this->createImage());
+		$this->assertSame(76714, $result->getSize());
+	}
+
+	public function testSavePreviewAfterLosingTheRaceFollowsALaterOverwrite(): void {
+		$winner = $this->makePreviewEntity(768, 1024);
+		$winner->setSize(77509);
+		$this->setUpLostInsertRace($winner);
+		$this->getAutoMock(StorageFactory::class)->method('getPreviewSize')
+			->willReturnOnConsecutiveCalls(76714, 77000, 77000);
+
+		$this->getAutoMock(PreviewMapper::class)->expects($this->exactly(2))
+			->method('update')
+			->willReturnArgument(0);
+
+		$result = $this->generator->savePreview($this->makeLosingPreviewEntry(), $this->createImage());
+		$this->assertSame(77000, $result->getSize());
+	}
+
+	#[TestWith([77509])]
+	#[TestWith([null])]
+	public function testSavePreviewAfterLosingTheRaceKeepsAMatchingRow(?int $storedSize): void {
+		$winner = $this->makePreviewEntity(768, 1024);
+		$winner->setSize(77509);
+		$this->setUpLostInsertRace($winner);
+		$this->getAutoMock(StorageFactory::class)->method('getPreviewSize')->willReturn($storedSize);
+
+		$this->getAutoMock(PreviewMapper::class)->expects($this->never())->method('update');
+
+		$result = $this->generator->savePreview($this->makeLosingPreviewEntry(), $this->createImage());
+		$this->assertSame($winner, $result);
+		$this->assertSame(77509, $result->getSize());
+	}
+
+	private function setUpLostInsertRace(Preview $winner): void {
+		$this->getAutoMock(StorageFactory::class)->method('writePreview')->willReturn(76714);
+		$this->getAutoMock(PreviewMapper::class)->method('insert')
+			->willThrowException(new class('duplicate key') extends DBException {
+				#[\Override]
+				public function getReason(): int {
+					return self::REASON_UNIQUE_CONSTRAINT_VIOLATION;
+				}
+			});
+		$this->getAutoMock(PreviewMapper::class)->method('getPreviewForSpecification')->willReturn($winner);
+	}
+
+	private function makeLosingPreviewEntry(): Preview {
+		$preview = $this->makePreviewEntity(768, 1024);
+		$preview->setFileId(42);
+		return $preview;
+	}
+
+	private function createImage(): IImage {
+		$image = $this->createMock(IImage::class);
+		$image->method('data')->willReturn('preview data');
+		return $image;
 	}
 }
