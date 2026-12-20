@@ -80,11 +80,15 @@ class Get extends Command {
 			}
 		}
 
-		$node = $this->rootFolder->getUserFolder($input->getArgument('userId'))->getFirstNodeById($fileId);
+		$userId = $input->getArgument('userId');
+		$folder = $userId === null ? $this->rootFolder : $this->rootFolder->getUserFolder($userId);
+		$node = $folder->getFirstNodeById($fileId);
+		if (!$node) {
+			$output->writeln('<error>File with id ' . $fileId . ' not found</error>');
+			return self::FAILURE;
+		}
+
 		if ($input->getOption('refresh')) {
-			if (!$node) {
-				throw new NotFoundException();
-			}
 			$metadata = $this->filesMetadataManager->refreshMetadata(
 				$node,
 				IFilesMetadataManager::PROCESS_LIVE | IFilesMetadataManager::PROCESS_BACKGROUND
