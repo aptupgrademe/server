@@ -126,18 +126,34 @@ abstract class BaseResponse extends Response {
 			if ($k === '$comment') {
 				$writer->writeComment($v);
 			} elseif (\is_array($v)) {
-				$writer->startElement($k);
+				$this->startElement($k, $writer);
 				$this->toXML($v, $writer);
 				$writer->endElement();
 			} elseif ($v instanceof \JsonSerializable) {
-				$writer->startElement($k);
+				$this->startElement($k, $writer);
 				$this->toXML($v->jsonSerialize(), $writer);
 				$writer->endElement();
-			} elseif ($v === null) {
-				$writer->writeElement($k);
 			} else {
-				$writer->writeElement($k, (string)$v);
+				$this->startElement($k, $writer);
+				if ($v !== null) {
+					$writer->text((string)$v);
+				}
+				$writer->endElement();
 			}
+		}
+	}
+
+	/**
+	 * Keys that are not valid XML element names (e.g. account names starting
+	 * with a digit) are written as a generic element with the original key
+	 * in the "key" attribute.
+	 */
+	private function startElement(string $name, \XMLWriter $writer): void {
+		try {
+			$writer->startElement($name);
+		} catch (\ValueError) {
+			$writer->startElement('element');
+			$writer->writeAttribute('key', $name);
 		}
 	}
 

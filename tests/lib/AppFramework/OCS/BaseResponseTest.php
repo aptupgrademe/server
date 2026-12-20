@@ -79,4 +79,47 @@ class BaseResponseTest extends \Test\TestCase {
 			$writer->outputMemory(true)
 		);
 	}
+
+	public function testToXmlInvalidElementNames(): void {
+		/** @var BaseResponse $response */
+		$response = $this->createMock(BaseResponse::class);
+
+		$writer = new \XMLWriter();
+		$writer->openMemory();
+		$writer->setIndent(false);
+		$writer->startDocument();
+
+		$data = [
+			'users' => [
+				'1a2b' => 'leading digit',
+				'a@b' => [
+					'id' => 'a@b',
+				],
+				'a b' => null,
+				'2x' => false,
+				'1c' => new ArrayValue([
+					'id' => '1c',
+				]),
+				'valid' => 'unchanged',
+			],
+		];
+
+		$this->invokePrivate($response, 'toXml', [$data, $writer]);
+		$writer->endDocument();
+		$xml = $writer->outputMemory(true);
+
+		$this->assertEquals(
+			"<?xml version=\"1.0\"?>\n<users><element key=\"1a2b\">leading digit</element><element key=\"a@b\"><id>a@b</id></element><element key=\"a b\"/><element key=\"2x\"></element><element key=\"1c\"><id>1c</id></element><valid>unchanged</valid></users>\n",
+			$xml
+		);
+
+		$parsed = simplexml_load_string($xml);
+		$this->assertNotFalse($parsed);
+		$keys = [];
+		foreach ($parsed->element as $element) {
+			$keys[] = (string)$element['key'];
+		}
+		$this->assertSame(['1a2b', 'a@b', 'a b', '2x', '1c'], $keys);
+		$this->assertSame('unchanged', (string)$parsed->valid);
+	}
 }
