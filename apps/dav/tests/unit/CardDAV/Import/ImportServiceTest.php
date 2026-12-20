@@ -97,6 +97,72 @@ class ImportServiceTest extends \Test\TestCase {
 		}
 	}
 
+	/**
+	 * @return resource
+	 */
+	private function createStreamWithBrokenCard(?string $brokenUid) {
+		$stream = fopen('php://memory', 'r+');
+		fwrite($stream,
+			"BEGIN:VCARD\r\nVERSION:3.0\r\nUID:first-contact\r\nFN:Erika Mustermann\r\nN:Mustermann;Erika;;;\r\nEND:VCARD\r\n"
+			. "BEGIN:VCARD\r\nVERSION:3.0\r\n" . ($brokenUid !== null ? "UID:$brokenUid\r\n" : '') . "FN:Broken Contact\r\nthis line is not a property\r\nEND:VCARD\r\n"
+			. "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:last-contact\r\nFN:Max Mustermann\r\nN:Mustermann;Max;;;\r\nEND:VCARD\r\n"
+		);
+		rewind($stream);
+		return $stream;
+	}
+
+	public static function brokenCardProvider(): array {
+		return [
+			'with UID' => ['broken-contact', 'Error importing contact data: UID <broken-contact>'],
+			'without UID' => [null, 'Error importing contact data: vCard without UID'],
+		];
+	}
+
+	#[DataProvider('brokenCardProvider')]
+	public function testImportTextContinuesAfterUnparsableCard(?string $brokenUid, string $expectedMessage): void {
+		$options = new ContactsImportOptions();
+		$options->setCounts(true);
+		$options->setErrors(ContactsImportOptions::ERROR_CONTINUE);
+
+		$this->addressBook->method('getKey')->willReturn('1');
+		$this->backend->method('getCardByUID')->willReturn(null);
+
+		$cards = [];
+		$this->backend->expects($this->exactly(2))
+			->method('createCard')
+			->willReturnCallback(function (int $addressBookId, string $uri, string $data) use (&$cards): string {
+				$cards[] = Reader::read($data);
+				return 'etag';
+			});
+
+		$result = iterator_to_array($this->service->import($this->createStreamWithBrokenCard($brokenUid), $this->addressBook, $options), false);
+
+		$this->assertCount(4, $result);
+		$this->assertInstanceOf(ImportCountEvent::class, $result[0]);
+		$this->assertSame(3, $result[0]->vcard);
+		$this->assertSame(['Erika Mustermann', 'Max Mustermann'], array_map(fn ($card) => (string)$card->FN, $cards));
+		$this->assertSame(['first-contact', $brokenUid, 'last-contact'], array_map(fn ($event) => $event->identifier, array_slice($result, 1)));
+		$this->assertSame(ImportDisposition::Created, $result[1]->disposition);
+		$this->assertSame(ImportDisposition::Error, $result[2]->disposition);
+		$this->assertNotEmpty($result[2]->errors);
+		$this->assertSame(ImportDisposition::Created, $result[3]->disposition);
+	}
+
+	#[DataProvider('brokenCardProvider')]
+	public function testImportTextFailsOnUnparsableCard(?string $brokenUid, string $expectedMessage): void {
+		$options = new ContactsImportOptions();
+		$options->setErrors(ContactsImportOptions::ERROR_FAIL);
+
+		$this->addressBook->method('getKey')->willReturn('1');
+		$this->backend->method('getCardByUID')->willReturn(null);
+		$this->backend->expects($this->once())->method('createCard');
+
+		$this->expectException(\Exception::class);
+		$this->expectExceptionMessage($expectedMessage);
+
+		iterator_to_array($this->service->import($this->createStreamWithBrokenCard($brokenUid), $this->addressBook, $options), false);
+	}
+
 	public function testImportTextWithoutUID(): void {
 		// cards without a UID surround a card with a numeric UID that PHP casts to an integer array key
 		$stream = fopen('php://memory', 'r+');
