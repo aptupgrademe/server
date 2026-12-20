@@ -145,6 +145,76 @@ class ManagerTest extends TestCase {
 		$this->assertTrue($user instanceof User);
 	}
 
+	public function testCheckPasswordAsksCachedBackendFirst(): void {
+		$backend1 = $this->createMock(\Test\Util\User\Dummy::class);
+		$backend1->method('userExists')
+			->with('foo')
+			->willReturn(false);
+		$backend1->method('implementsActions')
+			->willReturnCallback(fn ($actions) => $actions === BACKEND::CHECK_PASSWORD);
+		$backend1->expects($this->never())
+			->method('checkPassword');
+
+		$backend2 = $this->createMock(\Test\Util\User\Dummy::class);
+		$backend2->method('userExists')
+			->with('foo')
+			->willReturn(true);
+		$backend2->method('implementsActions')
+			->willReturnCallback(fn ($actions) => $actions === BACKEND::CHECK_PASSWORD);
+		$backend2->expects($this->once())
+			->method('checkPassword')
+			->with('foo', 'bar')
+			->willReturn('foo');
+
+		$this->manager->registerBackend($backend1);
+		$this->manager->registerBackend($backend2);
+
+		// Remembers that backend2 has the user
+		$this->manager->get('foo');
+
+		$user = $this->manager->checkPassword('foo', 'bar');
+		$this->assertInstanceOf(User::class, $user);
+		$this->assertSame($backend2, $user->getBackend());
+	}
+
+	public function testCheckPasswordFallsBackFromCachedBackend(): void {
+		$checked = [];
+
+		$backend1 = $this->createMock(\Test\Util\User\Dummy::class);
+		$backend1->method('userExists')
+			->with('foo')
+			->willReturn(false);
+		$backend1->method('implementsActions')
+			->willReturnCallback(fn ($actions) => $actions === BACKEND::CHECK_PASSWORD);
+		$backend1->method('checkPassword')
+			->willReturnCallback(function (string $loginName, string $password) use (&$checked) {
+				$checked[] = 'backend1:' . $password;
+				return $password === 'other' ? 'foo' : false;
+			});
+
+		$backend2 = $this->createMock(\Test\Util\User\Dummy::class);
+		$backend2->method('userExists')
+			->with('foo')
+			->willReturn(true);
+		$backend2->method('implementsActions')
+			->willReturnCallback(fn ($actions) => $actions === BACKEND::CHECK_PASSWORD);
+		$backend2->method('checkPassword')
+			->willReturnCallback(function (string $loginName, string $password) use (&$checked) {
+				$checked[] = 'backend2:' . $password;
+				return false;
+			});
+
+		$this->manager->registerBackend($backend1);
+		$this->manager->registerBackend($backend2);
+
+		// Remembers that backend2 has the user
+		$this->manager->get('foo');
+
+		$this->assertFalse($this->manager->checkPassword('foo', 'wrong'));
+		$this->assertInstanceOf(User::class, $this->manager->checkPassword('foo', 'other'));
+		$this->assertSame(['backend2:wrong', 'backend1:wrong', 'backend2:other', 'backend1:other'], $checked);
+	}
+
 	public function testCheckPasswordNotSupported(): void {
 		$backend = $this->createMock(\Test\Util\User\Dummy::class);
 		$backend->expects($this->never())

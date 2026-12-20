@@ -252,11 +252,11 @@ class Manager extends PublicEmitter implements IUserManager {
 		}
 		$password = str_replace("\0", '', $password);
 
-		$cachedBackend = $this->cache->get($loginName);
-		if ($cachedBackend !== null && isset($this->backends[$cachedBackend])) {
-			$backends = [$this->backends[$cachedBackend]];
-		} else {
-			$backends = $this->backends;
+		// Ask the backend that is known to have the user first, then the others
+		$backends = $this->backends;
+		$cachedBackend = $this->cache->get(sha1($loginName));
+		if ($cachedBackend !== null && isset($backends[$cachedBackend])) {
+			$backends = [$cachedBackend => $backends[$cachedBackend]] + $backends;
 		}
 		foreach ($backends as $backend) {
 			if ($backend instanceof ICheckPasswordBackend || $backend->implementsActions(Backend::CHECK_PASSWORD)) {
