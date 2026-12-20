@@ -413,6 +413,80 @@ EOD;
 		$this->backend->createCalendarObject($calendarId, $trashbinUri, $calData);
 	}
 
+	public static function providesTrashbinUris(): array {
+		return [
+			'ics extension' => ['event.ics', 'event-deleted.ics'],
+			'no extension' => ['event', 'event-deleted'],
+			'other extension' => ['event.txt', 'event-deleted.txt'],
+			'multiple dots' => ['event.2026.ics', 'event.2026-deleted.ics'],
+			'name ending in -deleted' => ['event-deleted', 'event-deleted-deleted'],
+			'leading dot' => ['.hidden', '-deleted.hidden'],
+			'extension containing -deleted' => ['event.x-deleted', 'event-deleted.x-deleted'],
+		];
+	}
+
+	#[\PHPUnit\Framework\Attributes\DataProvider(methodName: 'providesTrashbinUris')]
+	public function testRestoreCalendarObjectFromTrashbin(string $uri, string $trashbinUri): void {
+		$this->dispatcher->expects(self::any())->method('dispatchTyped');
+		$calendarId = $this->createTestCalendar();
+		$calData = <<<'EOD'
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:ownCloud Calendar
+BEGIN:VEVENT
+UID:restore-1
+DTSTAMP;VALUE=DATE-TIME:20130910T125139Z
+DTSTART;VALUE=DATE-TIME:20130912T130000Z
+DTEND;VALUE=DATE-TIME:20130912T140000Z
+END:VEVENT
+END:VCALENDAR
+EOD;
+		$this->backend->createCalendarObject($calendarId, $uri, $calData);
+
+		$this->backend->deleteCalendarObject($calendarId, $uri);
+		$trashedObject = $this->backend->getCalendarObject($calendarId, $trashbinUri);
+		$this->assertNotNull($trashedObject);
+
+		$this->backend->restoreCalendarObject($trashedObject);
+
+		$this->assertNull($this->backend->getCalendarObject($calendarId, $trashbinUri));
+		$restoredObject = $this->backend->getCalendarObject($calendarId, $uri);
+		$this->assertNotNull($restoredObject);
+		$this->assertSame($uri, $restoredObject['uri']);
+		$this->assertNull($restoredObject['{' . SharingPlugin::NS_NEXTCLOUD . '}deleted-at']);
+	}
+
+	#[\PHPUnit\Framework\Attributes\DataProvider(methodName: 'providesTrashbinUris')]
+	public function testRestoreChangesReportsUriBeforeTrashbin(string $uri, string $trashbinUri): void {
+		$this->dispatcher->expects(self::any())->method('dispatchTyped');
+		$calendarId = $this->createTestCalendar();
+		$calData = <<<'EOD'
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:ownCloud Calendar
+BEGIN:VEVENT
+UID:restore-changes-1
+DTSTAMP;VALUE=DATE-TIME:20130910T125139Z
+DTSTART;VALUE=DATE-TIME:20130912T130000Z
+DTEND;VALUE=DATE-TIME:20130912T140000Z
+END:VEVENT
+END:VCALENDAR
+EOD;
+		$this->backend->createCalendarObject($calendarId, $uri, $calData);
+		$changesBefore = $this->backend->getChangesForCalendar($calendarId, null, 1);
+		$this->backend->deleteCalendarObject($calendarId, $uri);
+		$this->assertNotNull($this->backend->getCalendarObject($calendarId, $trashbinUri));
+		$deleteChanges = $this->db->getQueryBuilder();
+		$deleteChanges->delete('calendarchanges')
+			->where($deleteChanges->expr()->eq('calendarid', $deleteChanges->createNamedParameter($calendarId)));
+		$deleteChanges->executeStatement();
+
+		$this->backend->restoreChanges($calendarId);
+
+		$changesAfter = $this->backend->getChangesForCalendar($calendarId, $changesBefore['syncToken'], 1);
+		self::assertSame([$uri], $changesAfter['deleted']);
+	}
+
 	public function testMoveCalendarObjectToCollectionWithSameUID(): void {
 		$this->dispatcher->expects(self::any())->method('dispatchTyped');
 
