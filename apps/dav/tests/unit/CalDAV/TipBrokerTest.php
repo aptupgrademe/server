@@ -183,6 +183,50 @@ class TipBrokerTest extends TestCase {
 	}
 
 	/**
+	 * Tests user creating a new singleton or recurring event that is already cancelled
+	 */
+	public function testParseEventForOrganizerCreatedCancelled(): void {
+		// construct calendar and generate event info for newly created cancelled event with one attendee
+		$mutatedCalendar = clone $this->vCalendar1a;
+		$mutatedCalendar->VEVENT->STATUS->setValue('CANCELLED');
+		$originalEventInfo = $this->templateEventInfo;
+		$mutatedEventInfo = $this->invokePrivate($this->broker, 'parseEventInfo', [$mutatedCalendar]);
+		// test iTip generation
+		$messages = $this->invokePrivate($this->broker, 'parseEventForOrganizer', [$mutatedCalendar, $mutatedEventInfo, $originalEventInfo]);
+		$this->assertCount(1, $messages);
+		$this->assertEquals('CANCEL', $messages[0]->method);
+		$this->assertEquals($mutatedCalendar->VEVENT->ORGANIZER->getValue(), $messages[0]->sender);
+		$this->assertEquals($mutatedCalendar->VEVENT->ATTENDEE[0]->getValue(), $messages[0]->recipient);
+	}
+
+	/**
+	 * Tests user modifying an event that only consists of a recurrence instance (no base event)
+	 */
+	public function testParseEventForOrganizerModifyInstanceWithoutMaster(): void {
+		// construct calendar and generate event info for an instance without base event with one attendee
+		$originalCalendar = clone $this->vCalendar2a;
+		$originalCalendar->VEVENT->remove('RRULE');
+		$originalCalendar->VEVENT->add('RECURRENCE-ID', '20240715T080000', ['TZID' => 'America/Toronto']);
+		$originalCalendar->VEVENT->DTSTART->setValue('20240715T080000');
+		$originalCalendar->VEVENT->DTEND->setValue('20240715T090000');
+		$originalEventInfo = $this->invokePrivate($this->broker, 'parseEventInfo', [$originalCalendar]);
+		$mutatedCalendar = clone $originalCalendar;
+		$mutatedCalendar->VEVENT->{'LAST-MODIFIED'}->setValue('20240701T020000Z');
+		$mutatedCalendar->VEVENT->SEQUENCE->setValue(2);
+		$mutatedCalendar->VEVENT->SUMMARY->setValue('Test Event Modified');
+		$mutatedEventInfo = $this->invokePrivate($this->broker, 'parseEventInfo', [$mutatedCalendar]);
+		$this->assertArrayNotHasKey('master', $mutatedEventInfo['instances']);
+		// test iTip generation
+		$messages = $this->invokePrivate($this->broker, 'parseEventForOrganizer', [$mutatedCalendar, $mutatedEventInfo, $originalEventInfo]);
+		$this->assertCount(1, $messages);
+		$this->assertEquals('REQUEST', $messages[0]->method);
+		$this->assertEquals($mutatedCalendar->VEVENT->ORGANIZER->getValue(), $messages[0]->sender);
+		$this->assertEquals($mutatedCalendar->VEVENT->ATTENDEE[0]->getValue(), $messages[0]->recipient);
+		$this->assertCount(1, $messages[0]->message->VEVENT);
+		$this->assertEquals('20240715T080000', $messages[0]->message->VEVENT->{'RECURRENCE-ID'}->getValue());
+	}
+
+	/**
 	 * Tests user adding an attendee to an existing singleton or recurring (base) event
 	 */
 	public function testParseEventForOrganizerAddAttendee(): void {
