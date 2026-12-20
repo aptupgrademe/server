@@ -4141,9 +4141,19 @@ class ManagerTest extends \Test\TestCase {
 		$this->manager->getShareByToken('validToken');
 	}
 
-	public function testGetShareByTokenPublicUploadDisabled(): void {
+	public static function dataGetShareByTokenPublicUploadDisabled(): array {
+		$all = Constants::PERMISSION_READ | Constants::PERMISSION_CREATE | Constants::PERMISSION_UPDATE | Constants::PERMISSION_DELETE;
+		return [
+			'link folder' => [IShare::TYPE_LINK, true, $all, Constants::PERMISSION_READ],
+			'email folder' => [IShare::TYPE_EMAIL, true, $all, Constants::PERMISSION_READ],
+			'link file' => [IShare::TYPE_LINK, false, Constants::PERMISSION_READ | Constants::PERMISSION_UPDATE, Constants::PERMISSION_READ | Constants::PERMISSION_UPDATE],
+		];
+	}
+
+	#[DataProvider('dataGetShareByTokenPublicUploadDisabled')]
+	public function testGetShareByTokenPublicUploadDisabled(int $shareType, bool $isFolder, int $permissions, int $expected): void {
 		$this->config
-			->expects($this->exactly(5))
+			->expects($this->exactly($isFolder ? 5 : 4))
 			->method('getAppValue')
 			->willReturnMap([
 				['core', 'shareapi_allow_links', 'yes', 'yes'],
@@ -4153,12 +4163,14 @@ class ManagerTest extends \Test\TestCase {
 			]);
 
 		$share = $this->manager->newShare();
-		$share->setShareType(IShare::TYPE_LINK)
-			->setPermissions(Constants::PERMISSION_READ | Constants::PERMISSION_CREATE | Constants::PERMISSION_UPDATE);
+		$share->setShareType($shareType)
+			->setPermissions($permissions);
 		$share->setSharedWith('sharedWith');
 		$share->setShareOwner('shareOwner');
-		$folder = $this->createMock(\OC\Files\Node\Folder::class);
-		$share->setNode($folder);
+		$node = $isFolder
+			? $this->createMock(\OC\Files\Node\Folder::class)
+			: $this->createMock(\OC\Files\Node\File::class);
+		$share->setNode($node);
 
 		$shareOwner = $this->createMock(IUser::class);
 		$this->userManager->expects($this->once())
@@ -4173,7 +4185,7 @@ class ManagerTest extends \Test\TestCase {
 
 		$res = $this->manager->getShareByToken('validToken');
 
-		$this->assertSame(Constants::PERMISSION_READ, $res->getPermissions());
+		$this->assertSame($expected, $res->getPermissions());
 	}
 
 	public function testGetShareByTokenShareOwnerExcludedFromLinkShares(): void {
