@@ -107,6 +107,12 @@ class ViewOnlyPlugin extends ServerPlugin {
 						break;
 					}
 
+					// Moving the root of a received file share only relocates its mount point, the content stays in the share.
+					// Other source nodes or destination collections would make Sabre fall back to copy and delete.
+					if ($request->getMethod() === 'MOVE' && $davNode instanceof DavFile && $destinationParent instanceof Directory && $node->getInternalPath() === '') {
+						break;
+					}
+
 					// If download is disabled, we disable the COPY and MOVE methods even if the shareapi_allow_view_without_download is set to true.
 					if (!$share->canDownload()) {
 						throw new Forbidden('Access to this shared resource has been denied because its download permission is disabled.');

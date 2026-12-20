@@ -9,6 +9,7 @@ declare(strict_types=1);
 
 namespace OCA\DAV\Tests\unit\DAV;
 
+use OCA\DAV\Connector\Sabre\Directory;
 use OCA\DAV\Connector\Sabre\Exception\Forbidden;
 use OCA\DAV\Connector\Sabre\File as DavFile;
 use OCA\DAV\DAV\ViewOnlyPlugin;
@@ -23,6 +24,7 @@ use OCP\Files\Storage\IStorage;
 use OCP\IUser;
 use OCP\Share\IShare;
 use PHPUnit\Framework\MockObject\MockObject;
+use Sabre\DAV\ICollection;
 use Sabre\DAV\Server;
 use Sabre\DAV\Tree;
 use Sabre\HTTP\RequestInterface;
@@ -32,6 +34,7 @@ class ViewOnlyPluginTest extends TestCase {
 	private Tree&MockObject $tree;
 	private RequestInterface&MockObject $request;
 	private Folder&MockObject $userFolder;
+	private Server&MockObject $server;
 	private ViewOnlyPlugin $plugin;
 
 	public function setUp(): void {
@@ -40,14 +43,14 @@ class ViewOnlyPluginTest extends TestCase {
 		$this->userFolder = $this->createMock(IUserFolder::class);
 		$this->request = $this->createMock(RequestInterface::class);
 		$this->tree = $this->createMock(Tree::class);
-		$server = $this->createMock(Server::class);
+		$this->server = $this->createMock(Server::class);
 
 		$this->plugin = new ViewOnlyPlugin(
 			$this->userFolder,
 		);
-		$server->tree = $this->tree;
+		$this->server->tree = $this->tree;
 
-		$this->plugin->initialize($server);
+		$this->plugin->initialize($this->server);
 	}
 
 	public function testCanGetNonDav(): void {
@@ -166,5 +169,75 @@ class ViewOnlyPluginTest extends TestCase {
 			$this->expectException(Forbidden::class);
 		}
 		$this->plugin->checkViewOnly($this->request);
+	}
+
+	public static function providesDataForCopyMoveWithoutDownload(): array {
+		return [
+			// moving the received file share itself only moves the mount point
+			['MOVE', '', true, false, true],
+			// moving a file inside the share to another storage
+			['MOVE', 'sub/x', true, false, false],
+			// copying the received file share
+			['COPY', '', true, false, false],
+			// moving the received file share to a non-files collection
+			['MOVE', '', false, false, false],
+			// moving a version of the received file share into the user's files
+			['MOVE', '', true, true, false],
+		];
+	}
+
+	#[\PHPUnit\Framework\Attributes\DataProvider(methodName: 'providesDataForCopyMoveWithoutDownload')]
+	public function testCopyMoveWithoutDownload(string $method, string $internalPath, bool $destinationIsDirectory, bool $isVersion, bool $expectAllowed): void {
+		$davPath = $isVersion ? 'versions/bob/versions/42/123456' : 'files/bob/shared.txt';
+		$this->request->method('getMethod')->willReturn($method);
+		$this->request->method('getPath')->willReturn($davPath);
+		$this->server->method('getCopyAndMoveInfo')
+			->with($this->request)
+			->willReturn(['destination' => 'files/bob/folder/shared.txt']);
+
+		$storage = $this->createMock(SharedStorage::class);
+		$storage->method('instanceOfStorage')->with(ISharedStorage::class)->willReturn(true);
+		$storage->method('getId')->willReturn('shared::/shared.txt');
+		$share = $this->createMock(IShare::class);
+		$share->method('canDownload')->willReturn(false);
+		$storage->method('getShare')->willReturn($share);
+
+		$file = $this->createMock(File::class);
+		$file->method('getStorage')->willReturn($storage);
+		$file->method('getInternalPath')->willReturn($internalPath);
+		if ($isVersion) {
+			$user = $this->createMock(IUser::class);
+			$user->method('getUID')->willReturn('bob');
+			$file->method('getOwner')->willReturn($user);
+			$this->userFolder->method('getOwner')->willReturn($user);
+			$version = $this->createMock(IVersion::class);
+			$version->method('getSourceFile')->willReturn($file);
+			$davNode = $this->createMock(VersionFile::class);
+			$davNode->method('getVersion')->willReturn($version);
+		} else {
+			$davNode = $this->createMock(DavFile::class);
+			$davNode->method('getNode')->willReturn($file);
+		}
+
+		$homeStorage = $this->createMock(IStorage::class);
+		$homeStorage->method('getId')->willReturn('home::bob');
+		$folder = $this->createMock(Folder::class);
+		$folder->method('getStorage')->willReturn($homeStorage);
+		if ($destinationIsDirectory) {
+			$destinationParent = $this->createMock(Directory::class);
+			$destinationParent->method('getNode')->willReturn($folder);
+		} else {
+			$destinationParent = $this->createMock(ICollection::class);
+		}
+
+		$this->tree->method('getNodeForPath')->willReturnMap([
+			[$davPath, $davNode],
+			['files/bob/folder', $destinationParent],
+		]);
+
+		if (!$expectAllowed) {
+			$this->expectException(Forbidden::class);
+		}
+		$this->assertTrue($this->plugin->checkViewOnly($this->request));
 	}
 }
