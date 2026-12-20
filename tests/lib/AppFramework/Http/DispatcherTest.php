@@ -94,6 +94,18 @@ class TestController extends Controller {
 	public function execNullableBackedEnum(?TestStringBackedEnum $enum = null) {
 		return [$enum];
 	}
+
+	public function execSortDirection(\SortDirection $direction) {
+		return [$direction->name];
+	}
+
+	public function execNullableSortDirection(?\SortDirection $direction = null) {
+		return [$direction?->name];
+	}
+
+	public function execSortDirectionWithDefault(\SortDirection $direction = \SortDirection::Descending) {
+		return [$direction->name];
+	}
 }
 
 /**
@@ -427,6 +439,83 @@ class DispatcherTest extends \Test\TestCase {
 		$response = $this->dispatcher->dispatch($controller, 'execNullableBackedEnum');
 
 		$this->assertEquals('[null]', $response[3]);
+	}
+
+	public static function sortDirectionDataProvider(): array {
+		return [
+			'ascending' => ['execSortDirection', ['direction' => 'asc'], '["Ascending"]'],
+			'descending upper case' => ['execSortDirection', ['direction' => 'DESC'], '["Descending"]'],
+			'nullable omitted' => ['execNullableSortDirection', [], '[null]'],
+			'nullable given' => ['execNullableSortDirection', ['direction' => 'desc'], '["Descending"]'],
+			'enum default omitted' => ['execSortDirectionWithDefault', [], '["Descending"]'],
+			'enum default overwritten' => ['execSortDirectionWithDefault', ['direction' => 'asc'], '["Ascending"]'],
+		];
+	}
+
+	#[\PHPUnit\Framework\Attributes\DataProvider('sortDirectionDataProvider')]
+	public function testControllerParametersInjectedSortDirection(string $method, array $post, string $expected): void {
+		$this->createDispatcherForPost($post);
+		$controller = new TestController('app', $this->request);
+
+		$this->dispatcherPassthrough();
+		$response = $this->dispatcher->dispatch($controller, $method);
+
+		$this->assertEquals($expected, $response[3]);
+	}
+
+	public static function invalidSortDirectionDataProvider(): array {
+		return [
+			'invalid string' => ['execSortDirection', ['direction' => 'sideways']],
+			'int' => ['execSortDirection', ['direction' => 1]],
+			'array' => ['execSortDirection', ['direction' => ['asc']]],
+			'nullable invalid string' => ['execNullableSortDirection', ['direction' => 'sideways']],
+		];
+	}
+
+	#[\PHPUnit\Framework\Attributes\DataProvider('invalidSortDirectionDataProvider')]
+	public function testControllerParametersInjectedInvalidSortDirection(string $method, array $post): void {
+		$this->createDispatcherForPost($post);
+		$controller = new TestController('app', $this->request);
+
+		$this->middlewareDispatcher->expects($this->once())
+			->method('afterException')
+			->willReturnCallback(function ($controller, $methodName, \Exception $exception): void {
+				throw $exception;
+			});
+
+		$this->expectException(InvalidEnumParameterException::class);
+		$this->dispatcher->dispatch($controller, $method);
+	}
+
+	public function testControllerParametersMissingSortDirection(): void {
+		$this->createDispatcherForPost([]);
+		$controller = new TestController('app', $this->request);
+
+		$this->dispatcherPassthrough();
+		$response = $this->dispatcher->dispatch($controller, 'execSortDirection');
+
+		$this->assertSame(Http::STATUS_BAD_REQUEST, $response[4]->getStatus());
+	}
+
+	private function createDispatcherForPost(array $post): void {
+		$this->request = new Request(
+			[
+				'post' => $post,
+				'method' => 'POST',
+			],
+			$this->createMock(IRequestId::class),
+			$this->createMock(IConfig::class)
+		);
+		$this->dispatcher = new Dispatcher(
+			$this->http, $this->middlewareDispatcher, $this->reflector,
+			$this->request,
+			$this->config,
+			Server::get(IDBConnection::class),
+			$this->logger,
+			$this->eventLogger,
+			$this->container,
+			$this->userSession,
+		);
 	}
 
 	public function testControllerParametersInjectedDefaultOverwritten(): void {

@@ -171,11 +171,11 @@ class Dispatcher {
 			} elseif ($value !== null && $type !== null && !($value instanceof $type) && enum_exists($type) && is_a($type, \BackedEnum::class, true)) {
 				$value = $this->resolveBackedEnumValue($param, $type, $value);
 			} elseif (is_a($type, \SortDirection::class, true)) {
-				if (strtolower($value) === 'asc') {
+				if (\is_string($value) && strtolower($value) === 'asc') {
 					$value = \SortDirection::Ascending;
-				} elseif (strtolower($value) === 'desc') {
+				} elseif (\is_string($value) && strtolower($value) === 'desc') {
 					$value = \SortDirection::Descending;
-				} else {
+				} elseif ($value !== null && !($value instanceof \SortDirection)) {
 					throw new InvalidEnumParameterException($param, get_debug_type($value), \SortDirection::class);
 				}
 			} elseif (is_a($type, IUser::class, true)) {
