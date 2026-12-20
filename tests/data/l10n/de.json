@@ -3,7 +3,12 @@
 		"_%n file_::_%n files_": ["%n Datei", "%n Dateien"],
 		"Ordered placeholders one %s two %s": "Placeholder one %s two %s",
 		"Reordered placeholders one %s two %s": "Placeholder two %2$s one %1$s",
-		"Reordered placeholders one %1$s two %2$s": "Placeholder two %2$s one %1$s"
+		"Reordered placeholders one %1$s two %2$s": "Placeholder two %2$s one %1$s",
+		"Unknown specifier %s": "Unbekannter Platzhalter %1$n %s",
+		"Too few placeholders %s": "Zu wenige Platzhalter %s %s",
+		"Broken source %s %s": "Kaputte Quelle %s %s %s",
+		"Logged once %s": "Nur einmal geloggt %1$n %s",
+		"_%n broken file_::_%n broken files_": ["%1$n kaputte Datei", "%1$n kaputte Dateien"]
 	},
 	"pluralForm" :	"nplurals=2; plural=(n != 1);"
 }

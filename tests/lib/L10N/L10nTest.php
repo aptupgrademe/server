@@ -12,6 +12,7 @@ use DateTime;
 use DateTimeImmutable;
 use OC\L10N\Factory;
 use OC\L10N\L10N;
+use OC\L10N\L10NString;
 use OCP\App\IAppManager;
 use OCP\ICacheFactory;
 use OCP\IConfig;
@@ -20,6 +21,7 @@ use OCP\IUserSession;
 use OCP\L10N\IFactory;
 use OCP\Server;
 use OCP\Util;
+use Psr\Log\LoggerInterface;
 use Test\TestCase;
 
 /**
@@ -41,6 +43,11 @@ class L10nTest extends TestCase {
 		$cacheFactory = $this->createMock(ICacheFactory::class);
 		$appManager = $this->createMock(IAppManager::class);
 		return new Factory($config, $request, $userSession, $cacheFactory, \OC::$SERVERROOT, $appManager);
+	}
+
+	protected function setUp(): void {
+		parent::setUp();
+		self::invokePrivate(L10NString::class, 'reported', [[]]);
 	}
 
 	public function testSimpleTranslationWithTrailingColon(): void {
@@ -119,6 +126,54 @@ class L10nTest extends TestCase {
 		$l = new L10N($this->getFactory(), 'test', 'de', 'de_AT', [$transFile]);
 
 		$this->assertEquals($expected, $l->t($string, ['1', '2']));
+	}
+
+	public static function dataInvalidTranslation(): array {
+		return [
+			'unknown format specifier' => ['Unknown specifier %s', ['1'], 'Unknown specifier 1'],
+			'too few arguments' => ['Too few placeholders %s', ['1'], 'Too few placeholders 1'],
+			'source with too few arguments' => ['Broken source %s %s', ['1'], 'Broken source %s %s'],
+		];
+	}
+
+	#[\PHPUnit\Framework\Attributes\DataProvider('dataInvalidTranslation')]
+	public function testInvalidTranslationFallsBackToSource(string $string, array $parameters, string $expected): void {
+		$logger = $this->createMock(LoggerInterface::class);
+		$logger->expects($this->once())
+			->method('warning');
+		$this->overwriteService(LoggerInterface::class, $logger);
+
+		$transFile = \OC::$SERVERROOT . '/tests/data/l10n/de.json';
+		$l = new L10N($this->getFactory(), 'test', 'de', 'de_AT', [$transFile]);
+
+		$this->assertEquals($expected, $l->t($string, $parameters));
+	}
+
+	public function testInvalidPluralTranslationFallsBackToSource(): void {
+		$logger = $this->createMock(LoggerInterface::class);
+		$logger->expects($this->once())
+			->method('warning');
+		$this->overwriteService(LoggerInterface::class, $logger);
+
+		$transFile = \OC::$SERVERROOT . '/tests/data/l10n/de.json';
+		$l = new L10N($this->getFactory(), 'test', 'de', 'de_AT', [$transFile]);
+
+		$this->assertEquals('1 broken file', $l->n('%n broken file', '%n broken files', 1));
+		$this->assertEquals('2 broken files', $l->n('%n broken file', '%n broken files', 2));
+		$this->assertEquals('0 broken files', $l->n('%n broken file', '%n broken files', 0));
+	}
+
+	public function testInvalidTranslationIsLoggedOnce(): void {
+		$logger = $this->createMock(LoggerInterface::class);
+		$logger->expects($this->once())
+			->method('warning');
+		$this->overwriteService(LoggerInterface::class, $logger);
+
+		$transFile = \OC::$SERVERROOT . '/tests/data/l10n/de.json';
+		$l = new L10N($this->getFactory(), 'test', 'de', 'de_AT', [$transFile]);
+
+		$this->assertEquals('Logged once a', $l->t('Logged once %s', ['a']));
+		$this->assertEquals('Logged once b', $l->t('Logged once %s', ['b']));
 	}
 
 	public static function localizationData(): array {

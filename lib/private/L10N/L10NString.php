@@ -8,7 +8,13 @@
 
 namespace OC\L10N;
 
+use OCP\Server;
+use Psr\Log\LoggerInterface;
+
 class L10NString implements \JsonSerializable {
+	/** @var array<string, true> */
+	private static array $reported = [];
+
 	/**
 	 * @param string|string[] $text
 	 */
@@ -55,12 +61,46 @@ class L10NString implements \JsonSerializable {
 		// $count as %count% as per \Symfony\Contracts\Translation\TranslatorInterface
 		$text = $identityTranslator->trans($identity, $parameters);
 
-		$text = vsprintf($text, $this->parameters);
+		try {
+			$text = vsprintf($text, $this->parameters);
+		} catch (\ValueError|\ArgumentCountError $e) {
+			$language = $this->l10n->getLanguageCode();
+			$key = $language . "\0" . $this->text;
+			if (!isset(self::$reported[$key])) {
+				self::$reported[$key] = true;
+				Server::get(LoggerInterface::class)->warning('Invalid placeholders in translation or source string "{text}" in language "{language}"', [
+					'app' => 'l10n',
+					'text' => $this->text,
+					'language' => $language,
+					'error' => $e->getMessage(),
+				]);
+			}
+			$text = $this->getSourceText();
+		}
+
 		if ($text === '') {
 			throw new \RuntimeException('The translated text is empty: ' . $this->text);
 		}
 
 		return $text;
+	}
+
+	/**
+	 * Untranslated source text (singular or plural form according to the count)
+	 * with %n and the parameters applied, or unformatted if the parameters do not match.
+	 */
+	private function getSourceText(): string {
+		$text = $this->text;
+		if (preg_match('/^_(.*)_::_(.*)_$/s', $text, $matches) === 1) {
+			$text = $this->count === 1 ? $matches[1] : $matches[2];
+		}
+		$text = str_replace('%n', (string)$this->count, $text);
+
+		try {
+			return vsprintf($text, $this->parameters);
+		} catch (\ValueError|\ArgumentCountError) {
+			return $text;
+		}
 	}
 
 	#[\Override]
