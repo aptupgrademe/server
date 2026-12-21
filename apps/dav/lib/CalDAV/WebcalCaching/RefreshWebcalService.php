@@ -133,12 +133,21 @@ class RefreshWebcalService {
 					}
 				} elseif ($existingObjects[$uid]['etag'] !== $etag) {
 					// Existing object with this UID but different etag, update it
-					$this->calDavBackend->updateCalendarObject(
-						$subscription['id'],
-						$existingObjects[$uid]['uri'],
-						$sObject,
-						CalDavBackend::CALENDAR_TYPE_SUBSCRIPTION
-					);
+					try {
+						$this->calDavBackend->updateCalendarObject(
+							$subscription['id'],
+							$existingObjects[$uid]['uri'],
+							$sObject,
+							CalDavBackend::CALENDAR_TYPE_SUBSCRIPTION
+						);
+					} catch (\Exception $ex) {
+						$this->logger->warning('Unable to update calendar object from subscription {subscriptionId}', [
+							'exception' => $ex,
+							'subscriptionId' => $subscription['id'],
+							'source' => $subscription['source'],
+						]);
+					}
+					// Still present upstream, so it must not be purged even if the update failed
 					unset($existingObjects[$uid]);
 				} else {
 					// Existing object with same etag, just remove from tracking

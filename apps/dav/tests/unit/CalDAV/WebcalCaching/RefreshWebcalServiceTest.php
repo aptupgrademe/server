@@ -17,6 +17,7 @@ use PHPUnit\Framework\MockObject\MockObject;
 use Psr\Log\LoggerInterface;
 use Sabre\DAV\Exception\BadRequest;
 use Sabre\VObject;
+use Sabre\VObject\InvalidDataException;
 use Sabre\VObject\Recur\NoInstancesException;
 use Test\TestCase;
 
@@ -299,6 +300,88 @@ class RefreshWebcalServiceTest extends TestCase {
 			->with(42, [99], ['old-event.ics']);
 
 		$refreshWebcalService->refreshSubscription('principals/users/testuser', 'sub123');
+	}
+
+	public function testFailedUpdateDoesNotAbortRefresh(): void {
+		$refreshWebcalService = new RefreshWebcalService(
+			$this->caldavBackend,
+			$this->logger,
+			$this->connection,
+			$this->timeFactory,
+			$this->importService
+		);
+
+		$this->caldavBackend->expects(self::once())
+			->method('getSubscriptionsForUser')
+			->with('principals/users/testuser')
+			->willReturn([
+				[
+					'id' => '42',
+					'uri' => 'sub123',
+					RefreshWebcalService::STRIP_TODOS => '1',
+					RefreshWebcalService::STRIP_ALARMS => '1',
+					RefreshWebcalService::STRIP_ATTACHMENTS => '1',
+					'source' => 'webcal://foo.bar/bla2',
+					'lastmodified' => 0,
+				],
+			]);
+
+		$invalid = VObject\Reader::read("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//Test//EN\r\nBEGIN:VEVENT\r\nUID:invalid-event\r\nDTSTAMP:20160218T133704Z\r\nDTSTART:20160218T133704Z\r\nRRULE:FREQ=DAILY;COUNT=0\r\nSUMMARY:Invalid Event\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n");
+		$valid = VObject\Reader::read("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//Test//EN\r\nREFRESH-INTERVAL;VALUE=DURATION:PT1H\r\nBEGIN:VEVENT\r\nUID:valid-event\r\nDTSTAMP:20160218T133704Z\r\nDTSTART:20160218T133704Z\r\nSUMMARY:Valid Event\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n");
+
+		$this->connection->expects(self::once())
+			->method('queryWebcalFeed')
+			->willReturn(['data' => $this->createStreamFromString(''), 'format' => 'ical']);
+
+		$this->caldavBackend->expects(self::once())
+			->method('getLimitedCalendarObjects')
+			->willReturn([
+				'invalid-event' => ['id' => 1, 'uid' => 'invalid-event', 'etag' => 'old-etag', 'uri' => 'invalid.ics'],
+				'valid-event' => ['id' => 2, 'uid' => 'valid-event', 'etag' => 'old-etag', 'uri' => 'valid.ics'],
+				'removed-event' => ['id' => 3, 'uid' => 'removed-event', 'etag' => 'old-etag', 'uri' => 'removed.ics'],
+			]);
+
+		$generator = function () use ($invalid, $valid) {
+			yield $invalid;
+			yield $valid;
+		};
+
+		$this->importService->expects(self::once())
+			->method('importText')
+			->willReturn($generator());
+
+		$exception = new InvalidDataException('COUNT in RRULE must be a positive integer!');
+		$updatedUris = [];
+		$this->caldavBackend->expects(self::exactly(2))
+			->method('updateCalendarObject')
+			->willReturnCallback(function ($calendarId, string $objectUri) use ($exception, &$updatedUris): string {
+				if ($objectUri === 'invalid.ics') {
+					throw $exception;
+				}
+				$updatedUris[] = $objectUri;
+				return '"new-etag"';
+			});
+
+		$this->logger->expects(self::once())
+			->method('warning')
+			->with('Unable to update calendar object from subscription {subscriptionId}', [
+				'exception' => $exception,
+				'subscriptionId' => '42',
+				'source' => 'webcal://foo.bar/bla2',
+			]);
+
+		// Only the object missing upstream is purged, not the one that failed to update
+		$this->caldavBackend->expects(self::once())
+			->method('purgeCachedEventsForSubscription')
+			->with(42, [3], ['removed.ics']);
+
+		$this->caldavBackend->expects(self::once())
+			->method('updateSubscription')
+			->with('42');
+
+		$refreshWebcalService->refreshSubscription('principals/users/testuser', 'sub123');
+
+		self::assertSame(['valid.ics'], $updatedUris);
 	}
 
 	public function testLongUidIsSkipped(): void {
