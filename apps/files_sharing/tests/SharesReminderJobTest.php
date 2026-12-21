@@ -12,7 +12,9 @@ use OC\SystemConfig;
 use OCA\Files_Sharing\SharesReminderJob;
 use OCP\AppFramework\Utility\ITimeFactory;
 use OCP\Constants;
+use OCP\DB\QueryBuilder\IQueryBuilder;
 use OCP\Defaults;
+use OCP\Files\Folder;
 use OCP\Files\IMimeTypeLoader;
 use OCP\Files\IRootFolder;
 use OCP\IDBConnection;
@@ -206,5 +208,63 @@ class SharesReminderJobTest extends \Test\TestCase {
 		$this->job->run([]);
 		$share = $this->shareManager->getShareById($share->getFullId());
 		$this->assertEquals($shouldBeReminded, $share->getReminderSent());
+	}
+
+	public static function dataSharesReminderFolderWithEmptyContent(): array {
+		return [
+			'empty file' => [false],
+			'empty subfolder' => [true],
+		];
+	}
+
+	#[\PHPUnit\Framework\Attributes\DataProvider(methodName: 'dataSharesReminderFolderWithEmptyContent')]
+	public function testSharesReminderFolderWithEmptyContent(bool $subfolder): void {
+		$this->loginAsUser($this->user1);
+		$testFolder = Server::get(IRootFolder::class)->getUserFolder($this->user1)->newFolder('test');
+		if ($subfolder) {
+			$testFolder->newFolder('empty_folder');
+		} else {
+			$testFolder->newFile('empty_file.txt', '');
+		}
+		$this->assertSame(0, $testFolder->getSize());
+		$share = $this->createReminderShare($testFolder);
+		$this->logout();
+
+		$this->mailer->expects($this->never())->method('send');
+		$this->job->run([]);
+		$share = $this->shareManager->getShareById($share->getFullId());
+		$this->assertFalse($share->getReminderSent());
+	}
+
+	public function testSharesReminderNodeNotFound(): void {
+		$this->loginAsUser($this->user1);
+		$userFolder = Server::get(IRootFolder::class)->getUserFolder($this->user1);
+		$brokenShare = $this->createReminderShare($userFolder->newFolder('missing'));
+		$intactShare = $this->createReminderShare($userFolder->newFolder('test'));
+		$this->logout();
+
+		$qb = $this->db->getQueryBuilder();
+		$qb->update('share')
+			->set('file_source', $qb->createNamedParameter(PHP_INT_MAX, IQueryBuilder::PARAM_INT))
+			->where($qb->expr()->eq('id', $qb->createNamedParameter($brokenShare->getId(), IQueryBuilder::PARAM_INT)))
+			->executeStatement();
+
+		$this->mailer->expects($this->once())->method('send');
+		$this->job->run([]);
+		$intactShare = $this->shareManager->getShareById($intactShare->getFullId());
+		$this->assertTrue($intactShare->getReminderSent());
+	}
+
+	private function createReminderShare(Folder $folder): IShare {
+		$expirationDate = new \DateTime();
+		$expirationDate->setTime(23, 59, 59);
+		$share = $this->shareManager->newShare();
+		$share->setNode($folder)
+			->setShareType(IShare::TYPE_EMAIL)
+			->setPermissions(Constants::PERMISSION_ALL)
+			->setSharedBy($this->user1)
+			->setSharedWith('test@test.com')
+			->setExpirationDate($expirationDate);
+		return $this->shareManager->createShare($share);
 	}
 }

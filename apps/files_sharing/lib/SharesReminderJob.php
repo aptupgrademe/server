@@ -189,19 +189,31 @@ class SharesReminderJob extends TimedJob {
 	 */
 	private function filterSharesWithEmptyFolders(array $shares, int $maxResults): array {
 		$query = $this->db->getQueryBuilder();
-		$query->select('fileid')
+		$query->select('fileid', 'storage')
 			->from('filecache')
-			->where($query->expr()->eq('size', $query->createNamedParameter(0), IQueryBuilder::PARAM_INT_ARRAY))
-			->andWhere($query->expr()->eq('mimetype', $query->createNamedParameter($this->folderMimeTypeId, IQueryBuilder::PARAM_INT)))
+			->where($query->expr()->eq('mimetype', $query->createNamedParameter($this->folderMimeTypeId, IQueryBuilder::PARAM_INT)))
 			->andWhere($query->expr()->in('fileid', $query->createParameter('fileids')));
+		$childQuery = $this->db->getQueryBuilder();
+		$childQuery->selectDistinct('parent')
+			->from('filecache')
+			->where($childQuery->expr()->in('storage', $childQuery->createParameter('storages')))
+			->andWhere($childQuery->expr()->in('parent', $childQuery->createParameter('parents')));
 		$chunks = array_chunk($shares, IQueryBuilder::MAX_IN_PARAMETERS);
 		$results = [];
 		foreach ($chunks as $chunk) {
 			$chunkFileIds = array_map(fn ($share): int => $share['file_source'], $chunk);
 			$chunkByFileId = array_combine($chunkFileIds, $chunk);
 			$query->setParameter('fileids', $chunkFileIds, IQueryBuilder::PARAM_INT_ARRAY);
-			$chunkResults = $query->executeQuery()->fetchFirstColumn();
-			foreach ($chunkResults as $folderId) {
+			$folders = $query->executeQuery()->fetchAllAssociative();
+			if ($folders === []) {
+				continue;
+			}
+			$folderIds = array_map(fn (array $folder): int => (int)$folder['fileid'], $folders);
+			$storageIds = array_values(array_unique(array_map(fn (array $folder): int => (int)$folder['storage'], $folders)));
+			$childQuery->setParameter('storages', $storageIds, IQueryBuilder::PARAM_INT_ARRAY);
+			$childQuery->setParameter('parents', $folderIds, IQueryBuilder::PARAM_INT_ARRAY);
+			$nonEmptyFolderIds = array_map('intval', $childQuery->executeQuery()->fetchFirstColumn());
+			foreach (array_diff($folderIds, $nonEmptyFolderIds) as $folderId) {
 				$results[] = $chunkByFileId[$folderId];
 			}
 			if (count($results) >= $maxResults) {
@@ -246,6 +258,7 @@ class SharesReminderJob extends TimedJob {
 		} catch (NotFoundException) {
 			$id = $share->getFullId();
 			$this->logger->error("File by share ID $id not found.");
+			return null;
 		}
 		$reminderInfo['expiration'] = $share->getExpirationDate();
 		$share->setReminderSent(true);
