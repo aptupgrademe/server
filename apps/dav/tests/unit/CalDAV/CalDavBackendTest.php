@@ -455,6 +455,78 @@ EOD;
 		);
 	}
 
+	public function testMoveCalendarObjectWithSameUidAsObjectInTrashbin(): void {
+		$this->dispatcher->expects(self::any())->method('dispatchTyped');
+
+		$this->backend->createCalendar(self::UNIT_TEST_USER, 'Source', []);
+		$this->backend->createCalendar(self::UNIT_TEST_USER, 'Target', []);
+		$calendars = $this->backend->getCalendarsForUser(self::UNIT_TEST_USER);
+		$sourceCalendarId = (int)$calendars[0]['id'];
+		$targetCalendarId = (int)$calendars[1]['id'];
+
+		$calData = <<<'EOD'
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:ownCloud Calendar
+BEGIN:VEVENT
+UID:move-trashed-1
+DTSTAMP;VALUE=DATE-TIME:20130910T125139Z
+SUMMARY:Test Event
+DTSTART;VALUE=DATE-TIME:20130912T130000Z
+DTEND;VALUE=DATE-TIME:20130912T140000Z
+END:VEVENT
+END:VCALENDAR
+EOD;
+
+		$this->backend->createCalendarObject($targetCalendarId, 'event.ics', $calData);
+		$this->backend->deleteCalendarObject($targetCalendarId, 'event.ics');
+		$this->assertNotNull($this->backend->findCalendarObjectByUid($targetCalendarId, 'move-trashed-1', deleted: true));
+		$this->backend->createCalendarObject($sourceCalendarId, 'event.ics', $calData);
+		$sourceObject = $this->backend->getCalendarObject($sourceCalendarId, 'event.ics');
+		$sourceSyncToken = $this->backend->getCalendarById($sourceCalendarId)['{http://sabredav.org/ns}sync-token'];
+		$targetSyncToken = $this->backend->getCalendarById($targetCalendarId)['{http://sabredav.org/ns}sync-token'];
+
+		$this->assertTrue($this->backend->moveCalendarObject(
+			self::UNIT_TEST_USER,
+			(int)$sourceObject['id'],
+			self::UNIT_TEST_USER,
+			$targetCalendarId,
+			'event.ics',
+		));
+
+		$this->assertNull($this->backend->findCalendarObjectByUid($targetCalendarId, 'move-trashed-1', deleted: true));
+		$movedObject = $this->backend->findCalendarObjectByUid($targetCalendarId, 'move-trashed-1');
+		$this->assertNotNull($movedObject);
+		$this->assertEquals($sourceObject['id'], $movedObject['id']);
+		$this->assertSame('event.ics', $movedObject['uri']);
+		$this->assertNull($this->backend->findCalendarObjectByUid($sourceCalendarId, 'move-trashed-1', deleted: null));
+
+		$sourceChanges = $this->backend->getChangesForCalendar($sourceCalendarId, $sourceSyncToken, 1);
+		$this->assertSame(['event.ics'], $sourceChanges['deleted']);
+		$targetChanges = $this->backend->getChangesForCalendar($targetCalendarId, $targetSyncToken, 1);
+		$this->assertSame(['event.ics'], $targetChanges['added']);
+	}
+
+	public function testMoveTrashedCalendarObjectWithinCalendarKeepsObject(): void {
+		$calendarId = $this->createTestCalendar();
+		$uri = $this->createEvent($calendarId);
+		$this->backend->deleteCalendarObject($calendarId, $uri);
+		$trashedObject = $this->backend->getCalendarObject($calendarId, $uri . '-deleted');
+		$this->assertNotNull($trashedObject);
+
+		$this->assertTrue($this->backend->moveCalendarObject(
+			self::UNIT_TEST_USER,
+			(int)$trashedObject['id'],
+			self::UNIT_TEST_USER,
+			$calendarId,
+			'moved.ics',
+		));
+
+		$movedObject = $this->backend->getCalendarObject($calendarId, 'moved.ics');
+		$this->assertNotNull($movedObject);
+		$this->assertEquals($trashedObject['id'], $movedObject['id']);
+	}
+
 	public function testRecreateCalendarObjectReclaimsTrashedUid(): void {
 		$this->dispatcher->expects(self::any())->method('dispatchTyped');
 		$calendarId = $this->createTestCalendar();
