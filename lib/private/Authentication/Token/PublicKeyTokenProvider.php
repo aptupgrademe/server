@@ -105,14 +105,30 @@ class PublicKeyTokenProvider implements IProvider {
 			$name = mb_substr($name, 0, 120) . '…';
 		}
 
-		// We need to check against one old token to see if there is a password
-		// hash that we can reuse for detecting outdated passwords
-		$randomOldToken = $this->mapper->getFirstTokenForUser($uid);
-		$oldTokenMatches = $randomOldToken && $randomOldToken->getPasswordHash() && $password !== null && $this->verifyPasswordHash($password, $randomOldToken->getPasswordHash());
+		// When password hashes are not stored (auth.storeCryptedPassword=false)
+		// the old-token lookup below, and especially the password verification
+		// it may trigger, would be computed only to be discarded: newToken()
+		// does not persist a hash in that case and updatePasswords() returns
+		// early. Skip the whole block to avoid an expensive Argon2 operation
+		// whose result is never used.
+		$storeCryptedPassword = $password !== null
+			&& $this->config->getSystemValueBool('auth.storeCryptedPassword', true);
+
+		$oldTokenMatches = false;
+		$reusablePasswordHash = null;
+		if ($storeCryptedPassword) {
+			// We need to check against one old token to see if there is a password
+			// hash that we can reuse for detecting outdated passwords
+			$randomOldToken = $this->mapper->getFirstTokenForUser($uid);
+			if ($randomOldToken && $randomOldToken->getPasswordHash() && $this->verifyPasswordHash($password, $randomOldToken->getPasswordHash())) {
+				$oldTokenMatches = true;
+				$reusablePasswordHash = $randomOldToken->getPasswordHash();
+			}
+		}
 
 		// Reuse the matching hash instead of computing a new one that would be discarded
 		$dbToken = $this->newToken($token, $uid, $loginName, $password, $name, $type, $remember, $expires,
-			$oldTokenMatches ? $randomOldToken->getPasswordHash() : null);
+			$reusablePasswordHash);
 		$dbToken->setOrigin($origin?->value);
 
 		if ($scope !== null) {
@@ -121,7 +137,7 @@ class PublicKeyTokenProvider implements IProvider {
 
 		$this->mapper->insert($dbToken);
 
-		if (!$oldTokenMatches && $password !== null) {
+		if ($storeCryptedPassword && !$oldTokenMatches) {
 			$this->updatePasswords($uid, $password);
 		}
 

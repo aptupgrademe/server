@@ -111,6 +111,31 @@ class PublicKeyTokenProviderTest extends TestCase {
 		$this->assertSame($password, $this->tokenProvider->getPassword($actual, $token));
 	}
 
+	public function testGenerateTokenWithoutCryptedPasswordSkipsOldTokenLookup(): void {
+		$token = 'tokentokentokentokentoken';
+		$uid = 'user';
+		$user = 'User';
+		$password = 'passme';
+		$name = 'User-Agent: Mozilla/5.0';
+		$type = IToken::PERMANENT_TOKEN;
+
+		$this->config->method('getSystemValueBool')
+			->willReturnMap([
+				['auth.storeCryptedPassword', true, false],
+			]);
+
+		// With password hashes disabled the provider must not look up an
+		// existing token, because the hash it would read is never stored and
+		// the verification it would trigger is an expensive, discarded Argon2.
+		$this->mapper->expects($this->never())
+			->method('getFirstTokenForUser');
+
+		$actual = $this->tokenProvider->generateToken($token, $uid, $user, $password, $name, $type, IToken::DO_NOT_REMEMBER);
+
+		$this->assertInstanceOf(PublicKeyToken::class, $actual);
+		$this->assertNull($actual->getPasswordHash());
+	}
+
 	public function testGenerateTokenStoresOrigin(): void {
 		$withOrigin = $this->tokenProvider->generateToken('tokentokentokentokentoken', 'user', 'User', null, 'Test token', IToken::PERMANENT_TOKEN, origin: TokenOrigin::OAuth2);
 		$withoutOrigin = $this->tokenProvider->generateToken('othertokentokentokentoken', 'user', 'User', null, 'Test token', IToken::PERMANENT_TOKEN);
